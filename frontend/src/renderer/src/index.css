@@ -1,0 +1,159 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Lexend', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #0a0a0c;
+  color: #e4dfd8;
+}
+
+code {
+  font-family: 'JetBrains Mono', Menlo, monospace;
+}
+
+#root {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ─── Dot-grid background pattern ─── */
+.bg-dotgrid {
+  background-image:
+    radial-gradient(circle, rgba(196, 138, 63, 0.06) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* ─── Topographic ambient glow ─── */
+.bg-contour {
+  background-image:
+    radial-gradient(ellipse 600px 400px at 30% 40%, rgba(74, 138, 122, 0.04) 0%, transparent 70%),
+    radial-gradient(ellipse 500px 350px at 70% 60%, rgba(196, 138, 63, 0.03) 0%, transparent 70%);
+}
+
+/* ─── Warm glow on hover ─── */
+.glow-hover {
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+.glow-hover:hover {
+  box-shadow: 0 0 16px rgba(196, 138, 63, 0.12), 0 0 4px rgba(196, 138, 63, 0.06);
+  border-color: rgba(196, 138, 63, 0.3);
+}
+
+/* ─── Copper gradient divider ─── */
+.divider-copper {
+  height: 1px;
+  background: linear-gradient(to right, transparent, rgba(196, 138, 63, 0.25), transparent);
+}
+
+/* ─── Progress bar shimmer ─── */
+.progress-fill {
+  background: linear-gradient(90deg, #8b5e2a, #c48a3f, #daa055);
+  background-size: 200% 100%;
+  animation: progressShimmer 2s ease-in-out infinite;
+}
+
+@keyframes progressShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* ─── Stagger delays for entrance animations ─── */
+.stagger-1 { animation-delay: 0.05s; }
+.stagger-2 { animation-delay: 0.1s; }
+.stagger-3 { animation-delay: 0.15s; }
+.stagger-4 { animation-delay: 0.2s; }
+.stagger-5 { animation-delay: 0.25s; }
+.stagger-6 { animation-delay: 0.3s; }
+
+/* ─── React Flow overrides ─── */
+.react-flow__node {
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4), 0 0 1px rgba(196, 138, 63, 0.1);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.react-flow__node:hover {
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 12px rgba(196, 138, 63, 0.15);
+  transform: translateY(-1px);
+}
+
+.react-flow__node.selected {
+  box-shadow: 0 0 0 2px rgba(196, 138, 63, 0.6), 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+.react-flow__edge-path {
+  stroke-width: 1.5;
+}
+
+.react-flow__background {
+  background-color: #0a0a0c !important;
+}
+
+.react-flow__controls {
+  background: #141416 !important;
+  border: 1px solid #2a2a2e !important;
+  border-radius: 8px !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5) !important;
+}
+
+.react-flow__controls button {
+  background: #141416 !important;
+  border-color: #2a2a2e !important;
+  color: #8a8478 !important;
+  fill: #8a8478 !important;
+}
+
+.react-flow__controls button:hover {
+  background: #1e1e22 !important;
+  color: #c48a3f !important;
+  fill: #c48a3f !important;
+}
+
+.react-flow__minimap {
+  background: #141416 !important;
+  border: 1px solid #2a2a2e !important;
+  border-radius: 8px !important;
+}
+
+.react-flow__attribution {
+  background: transparent !important;
+}
+
+.react-flow__attribution a {
+  color: #5c5850 !important;
+}
+
+/* ─── Scrollbar ─── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2a2e;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #38383d;
+}
+
+/* ─── Selection ─── */
+::selection {
+  background: rgba(196, 138, 63, 0.3);
+  color: #e4dfd8;
+}

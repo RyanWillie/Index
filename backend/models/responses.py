@@ -1,0 +1,109 @@
+"""Response models for API endpoints."""
+from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, Field
+from models.domain import (
+    Project,
+    Component,
+    Relationship,
+    SystemMetadata,
+    Proposal,
+    Spec,
+    Snapshot,
+    ValidationResult,
+    ArchitecturalNode,
+    ArchitecturalEdge,
+)
+
+
+class HealthResponse(BaseModel):
+    """Health check response."""
+
+    status: str
+    version: str = "1.0.0"
+
+
+class IndexProjectResponse(BaseModel):
+    """Response after starting project indexing."""
+
+    project: Project
+    message: str = "Indexing started"
+
+
+class ProjectResponse(BaseModel):
+    """Response containing project details."""
+
+    project: Project
+
+
+class GraphResponse(BaseModel):
+    """Response containing graph data."""
+
+    components: List[Component]
+    relationships: List[Relationship]
+
+
+class ComponentResponse(BaseModel):
+    """Response containing component details."""
+
+    component: Component
+    relationships: List[Relationship] = Field(default_factory=list)
+
+
+class SystemMetadataResponse(BaseModel):
+    """Response containing system metadata."""
+
+    metadata: SystemMetadata
+
+
+class ChatMessageResponse(BaseModel):
+    """Response from the agent."""
+
+    message: str
+    proposal: Optional[Dict[str, Any]] = None
+    usage: Optional[Dict[str, int]] = None
+
+
+class ProposalResponse(BaseModel):
+    """Response containing proposal details."""
+
+    proposal: Proposal
+    validation: ValidationResult
+
+
+class SpecResponse(BaseModel):
+    """Response containing spec details."""
+
+    spec: Spec
+
+
+class SpecListResponse(BaseModel):
+    """Response containing list of specs."""
+
+    specs: List[Spec]
+
+
+class SnapshotListResponse(BaseModel):
+    """Response containing list of snapshots."""
+
+    snapshots: List[Snapshot]
+
+
+class ArchitectureGraphResponse(BaseModel):
+    """Response containing the architectural graph."""
+
+    nodes: List[ArchitecturalNode]
+    edges: List[ArchitecturalEdge]
+
+
+class ArchNodeComponentsResponse(BaseModel):
+    """Response containing components inside an architectural node."""
+
+    components: List[Component]
+    relationships: List[Relationship]
+
+
+class ErrorResponse(BaseModel):
+    """Error response."""
+
+    error: str
+    detail: Optional[str] = None
