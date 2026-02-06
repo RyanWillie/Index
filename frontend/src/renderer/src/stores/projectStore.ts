@@ -6,6 +6,7 @@ import type {
   Component,
   ArchitectureGraph,
   ArchitecturalNode,
+  AgentActivityEntry,
 } from '../types'
 import { apiClient } from '../services/api'
 
@@ -27,6 +28,10 @@ interface ProjectState {
   expandedNodeId: string | null
   selectedArchNode: ArchitecturalNode | null
 
+  // Agent activity log
+  agentActivityLog: AgentActivityEntry[]
+  showActivityLog: boolean
+
   // Actions
   indexProject: (path: string, name?: string) => Promise<void>
   loadProject: (projectId: string) => Promise<void>
@@ -38,6 +43,8 @@ interface ProjectState {
   setViewMode: (mode: ViewMode) => void
   selectComponent: (component: Component | null) => void
   selectArchNode: (node: ArchitecturalNode | null) => void
+  addAgentActivity: (entry: AgentActivityEntry) => void
+  toggleActivityLog: () => void
   setIndexingProgress: (progress: number, phase: string, message: string) => void
   reset: () => void
 }
@@ -55,10 +62,12 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   viewMode: 'architecture' as ViewMode,
   expandedNodeId: null,
   selectedArchNode: null,
+  agentActivityLog: [],
+  showActivityLog: false,
 
   indexProject: async (path: string, name?: string) => {
     try {
-      set({ isIndexing: true, indexingProgress: 0 })
+      set({ isIndexing: true, indexingProgress: 0, agentActivityLog: [], showActivityLog: true })
 
       // Start indexing
       const project = await apiClient.indexProject(path, name)
@@ -101,6 +110,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
             indexingMessage: `Error: ${data.error}`,
           })
           apiClient.disconnectWebSocket()
+        },
+        onActivity: (data) => {
+          get().addAgentActivity(data)
         },
       })
     } catch (error) {
@@ -211,6 +223,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ selectedArchNode: node, selectedComponent: null })
   },
 
+  addAgentActivity: (entry) => {
+    set((state) => ({
+      agentActivityLog: [...state.agentActivityLog, entry],
+    }))
+  },
+
+  toggleActivityLog: () => {
+    set((state) => ({ showActivityLog: !state.showActivityLog }))
+  },
+
   setIndexingProgress: (progress, phase, message) => {
     set({ indexingProgress: progress, indexingPhase: phase, indexingMessage: message })
   },
@@ -229,6 +251,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       viewMode: 'architecture' as ViewMode,
       expandedNodeId: null,
       selectedArchNode: null,
+      agentActivityLog: [],
+      showActivityLog: false,
     })
   },
 }))

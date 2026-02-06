@@ -4,7 +4,8 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 from dotenv import load_dotenv
 
-load_dotenv()
+# Always load backend/.env regardless of process working directory.
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
 
 
 class Settings(BaseSettings):
@@ -43,6 +44,16 @@ class Settings(BaseSettings):
     # Explore Agent (Anthropic SDK direct)
     explore_model: str = os.getenv("EXPLORE_MODEL", "claude-sonnet-4-20250514")
     explore_max_tokens: int = int(os.getenv("EXPLORE_MAX_TOKENS", "2048"))
+
+    # Langfuse (optional - leave empty to disable)
+    langfuse_public_key: str = os.getenv("LANGFUSE_PUBLIC_KEY", "")
+    langfuse_secret_key: str = os.getenv("LANGFUSE_SECRET_KEY", "")
+    langfuse_base_url: str = os.getenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+
+    @property
+    def langfuse_enabled(self) -> bool:
+        """Check if Langfuse is configured."""
+        return bool(self.langfuse_public_key and self.langfuse_secret_key)
 
     @property
     def db_path_resolved(self) -> Path:

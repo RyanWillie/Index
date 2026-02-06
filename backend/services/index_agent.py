@@ -5,7 +5,9 @@ orchestration and the Anthropic SDK directly for Explore Agent calls.
 """
 import asyncio
 import json
+import logging
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
@@ -19,6 +21,97 @@ from api.websocket import websocket_manager
 from config import settings
 from database.graph_store import graph_store
 from models.domain import ArchitecturalEdge, ArchitecturalNode, Component
+
+
+# ---------------------------------------------------------------------------
+# Langfuse v3 (optional — singleton pattern)
+# ---------------------------------------------------------------------------
+
+_langfuse_initialized = False
+_langfuse_warning_flags = {"init": False, "client": False, "callback": False}
+logger = logging.getLogger(__name__)
+
+
+def _warn_langfuse_once(flag_key: str, message: str) -> None:
+    """Emit a one-time warning for a Langfuse integration failure."""
+    if _langfuse_warning_flags.get(flag_key):
+        return
+    _langfuse_warning_flags[flag_key] = True
+    logger.warning("Langfuse tracing disabled: %s", message)
+
+
+def _init_langfuse() -> bool:
+    """Initialize the Langfuse singleton once. Returns True if available."""
+    global _langfuse_initialized
+    if _langfuse_initialized:
+        return True
+    if not settings.langfuse_enabled:
+        return False
+    try:
+        from langfuse import Langfuse
+        Langfuse(
+            public_key=settings.langfuse_public_key,
+            secret_key=settings.langfuse_secret_key,
+            host=settings.langfuse_base_url,
+        )
+        _langfuse_initialized = True
+        return True
+    except ImportError as exc:
+        _warn_langfuse_once(
+            "init",
+            f"python package 'langfuse' is not installed ({exc}). Install dependencies in backend/.venv.",
+        )
+        return False
+    except Exception as exc:
+        _warn_langfuse_once("init", f"failed to initialize Langfuse client ({exc}).")
+        return False
+
+
+def _get_langfuse():
+    """Get the Langfuse singleton client. Returns None if disabled."""
+    if not _init_langfuse():
+        return None
+    try:
+        from langfuse import get_client
+        return get_client()
+    except Exception as exc:
+        _warn_langfuse_once("client", f"failed to retrieve Langfuse client ({exc}).")
+        return None
+
+
+def _get_langfuse_callback():
+    """Get Langfuse callback handler for LangChain (v3 — no args needed)."""
+    if not _init_langfuse():
+        return None
+    try:
+        from langfuse.langchain import CallbackHandler
+        return CallbackHandler()
+    except Exception as exc:
+        _warn_langfuse_once("callback", f"failed to create Langfuse callback handler ({exc}).")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Activity logging helper
+# ---------------------------------------------------------------------------
+
+async def _send_activity(project_id: str, activity_type: str, detail: dict) -> None:
+    """Send an agent activity event over WebSocket.
+
+    Args:
+        project_id: Project ID
+        activity_type: One of 'analyze', 'explore_start', 'explore_result', 'synthesize', 'complete', 'error'
+        detail: Event-specific data
+    """
+    await websocket_manager.send_message(
+        project_id,
+        "agent_activity",
+        {
+            "timestamp": time.time(),
+            "activity_type": activity_type,
+            **detail,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -83,26 +176,53 @@ class ExploreAgent:
             if not code_context.strip():
                 return "No readable code found at the specified paths."
 
-            try:
-                response = await self.client.messages.create(
+            # Check if any actual code was read (not just "file not found" markers)
+            if "```" not in code_context:
+                return "No readable code found at the specified paths."
+
+            prompt_content = (
+                "You are a code analyst. Read the following code and answer the question.\n\n"
+                f"## Code\n\n{code_context}\n\n"
+                f"## Question\n\n{question}\n\n"
+                "Be concise and focus on architectural insights: responsibilities, "
+                "patterns, dependencies, and data flows."
+            )
+
+            # Langfuse v3: generation span auto-nests under the current trace context
+            langfuse = _get_langfuse()
+            if langfuse:
+                with langfuse.start_as_current_observation(
+                    as_type="generation",
+                    name="explore_code",
                     model=settings.explore_model,
-                    max_tokens=settings.explore_max_tokens,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": (
-                                "You are a code analyst. Read the following code and answer the question.\n\n"
-                                f"## Code\n\n{code_context}\n\n"
-                                f"## Question\n\n{question}\n\n"
-                                "Be concise and focus on architectural insights: responsibilities, "
-                                "patterns, dependencies, and data flows."
-                            ),
-                        }
-                    ],
-                )
-                return response.content[0].text
-            except Exception as e:
-                return f"Error exploring code: {e}"
+                    input={"file_paths": file_paths, "question": question},
+                    metadata={"file_count": len(file_paths), "context_length": len(code_context)},
+                ) as gen:
+                    try:
+                        response = await self.client.messages.create(
+                            model=settings.explore_model,
+                            max_tokens=settings.explore_max_tokens,
+                            messages=[{"role": "user", "content": prompt_content}],
+                        )
+                        result = response.content[0].text
+                        gen.update(
+                            output=result,
+                            usage={"input": response.usage.input_tokens, "output": response.usage.output_tokens},
+                        )
+                        return result
+                    except Exception as e:
+                        gen.update(output=f"Error: {e}", level="ERROR")
+                        return f"Error exploring code: {e}"
+            else:
+                try:
+                    response = await self.client.messages.create(
+                        model=settings.explore_model,
+                        max_tokens=settings.explore_max_tokens,
+                        messages=[{"role": "user", "content": prompt_content}],
+                    )
+                    return response.content[0].text
+                except Exception as e:
+                    return f"Error exploring code: {e}"
 
     def _read_files(self, file_paths: list[str], project_path: str) -> str:
         """Read file contents from disk.
@@ -220,6 +340,12 @@ async def analyze_node(state: IndexAgentState) -> dict:
         },
     )
 
+    await _send_activity(project_id, "analyze", {
+        "iteration": iteration + 1,
+        "message": f"Analyzing codebase structure (iteration {iteration + 1})",
+        "has_prior_explorations": len(state.get("exploration_results", [])) > 0,
+    })
+
     llm = _get_index_llm()
 
     # Build messages for the LLM
@@ -263,6 +389,15 @@ async def analyze_node(state: IndexAgentState) -> dict:
                 }
             )
 
+        await _send_activity(project_id, "explore_start", {
+            "iteration": iteration + 1,
+            "message": f"Exploring {len(pending_requests)} code area(s)",
+            "requests": [
+                {"files": r["file_paths"], "question": r["question"]}
+                for r in pending_requests
+            ],
+        })
+
         return {
             "messages": updated_messages,
             "pending_explore_requests": pending_requests,
@@ -270,6 +405,12 @@ async def analyze_node(state: IndexAgentState) -> dict:
             "status": "exploring",
         }
     else:
+        reason = "LLM satisfied with understanding" if not tool_calls else "Reached iteration limit (10)"
+        await _send_activity(project_id, "analyze", {
+            "iteration": iteration + 1,
+            "message": f"Analysis complete — {reason}",
+        })
+
         # LLM is done exploring (or we hit the iteration cap)
         return {
             "messages": updated_messages,
@@ -329,6 +470,15 @@ async def explore_node(state: IndexAgentState) -> dict:
             }
         )
 
+        # Send per-exploration result activity
+        summary = result_text[:200] + "..." if len(result_text) > 200 else result_text
+        await _send_activity(project_id, "explore_result", {
+            "files": req["file_paths"],
+            "question": req["question"],
+            "summary": summary,
+            "is_error": isinstance(result, Exception),
+        })
+
     updated_messages = list(state.get("messages", [])) + tool_messages
 
     return {
@@ -353,6 +503,12 @@ async def synthesize_node(state: IndexAgentState) -> dict:
         },
     )
 
+    await _send_activity(project_id, "synthesize", {
+        "message": "Synthesizing architectural view from explorations",
+        "total_explorations": len(state.get("exploration_results", [])),
+        "total_iterations": state.get("iteration", 0),
+    })
+
     llm = _get_index_llm()
 
     synthesis_prompt = HumanMessage(content=_build_synthesis_prompt(state))
@@ -363,6 +519,12 @@ async def synthesize_node(state: IndexAgentState) -> dict:
 
     # Parse the JSON output
     arch_nodes, arch_edges = _parse_architecture_output(response_text, state)
+
+    await _send_activity(project_id, "complete", {
+        "message": f"Architecture complete: {len(arch_nodes)} nodes, {len(arch_edges)} edges",
+        "node_names": [n["name"] for n in arch_nodes],
+        "edge_count": len(arch_edges),
+    })
 
     return {
         "architectural_nodes": arch_nodes,
@@ -719,6 +881,8 @@ class IndexAgent:
         Args:
             project_id: Project ID to analyze
         """
+        langfuse = _get_langfuse()
+
         try:
             print(f"Starting Index Agent analysis for project {project_id}")
 
@@ -771,21 +935,33 @@ class IndexAgent:
                 "status": "analyzing",
             }
 
-            # Run the graph
-            final_state = await compiled_graph.ainvoke(initial_state)
-
-            # Store results
-            arch_nodes = [
-                ArchitecturalNode(**n)
-                for n in final_state.get("architectural_nodes", [])
-            ]
-            arch_edges = [
-                ArchitecturalEdge(**e)
-                for e in final_state.get("architectural_edges", [])
-            ]
-
-            await graph_store.store_architectural_nodes(project_id, arch_nodes)
-            await graph_store.store_architectural_edges(project_id, arch_edges)
+            # Langfuse v3: use context manager so all nested operations
+            # (LangGraph callbacks + ExploreAgent generations) auto-nest
+            if langfuse:
+                with langfuse.start_as_current_observation(
+                    as_type="span",
+                    name="index-agent-analysis",
+                    metadata={"project_id": project_id},
+                ) as root_span:
+                    final_state = await self._run_graph(
+                        compiled_graph, initial_state, project_id
+                    )
+                    arch_nodes, arch_edges = await self._store_results(
+                        final_state, project_id
+                    )
+                    root_span.update(output={
+                        "nodes": len(arch_nodes),
+                        "edges": len(arch_edges),
+                        "iterations": final_state.get("iteration", 0),
+                        "explorations": len(final_state.get("exploration_results", [])),
+                    })
+            else:
+                final_state = await self._run_graph(
+                    compiled_graph, initial_state, project_id
+                )
+                arch_nodes, arch_edges = await self._store_results(
+                    final_state, project_id
+                )
 
             await websocket_manager.send_message(
                 project_id,
@@ -797,9 +973,12 @@ class IndexAgent:
                 },
             )
 
+            iterations = final_state.get("iteration", 0)
+            explorations = len(final_state.get("exploration_results", []))
             print(
                 f"Index Agent complete for project {project_id}: "
-                f"{len(arch_nodes)} nodes, {len(arch_edges)} edges"
+                f"{len(arch_nodes)} nodes, {len(arch_edges)} edges, "
+                f"{iterations} iterations, {explorations} explorations"
             )
 
         except Exception as e:
@@ -818,6 +997,36 @@ class IndexAgent:
                     "message": f"Architecture analysis failed: {str(e)}",
                 },
             )
+            await _send_activity(project_id, "error", {"message": str(e)})
+
+        finally:
+            if langfuse:
+                langfuse.flush()
+
+    async def _run_graph(self, compiled_graph, initial_state, project_id):
+        """Run the LangGraph with optional Langfuse callback."""
+        invoke_config = {}
+        lf_callback = _get_langfuse_callback()
+        if lf_callback:
+            invoke_config["callbacks"] = [lf_callback]
+
+        return await compiled_graph.ainvoke(initial_state, config=invoke_config)
+
+    async def _store_results(self, final_state, project_id):
+        """Store architectural nodes and edges from the final state."""
+        arch_nodes = [
+            ArchitecturalNode(**n)
+            for n in final_state.get("architectural_nodes", [])
+        ]
+        arch_edges = [
+            ArchitecturalEdge(**e)
+            for e in final_state.get("architectural_edges", [])
+        ]
+
+        await graph_store.store_architectural_nodes(project_id, arch_nodes)
+        await graph_store.store_architectural_edges(project_id, arch_edges)
+
+        return arch_nodes, arch_edges
 
     async def _skip_analysis(self, project_id: str, reason: str) -> None:
         """Send skip notification via WebSocket."""

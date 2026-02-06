@@ -109,8 +109,25 @@ export interface WebSocketMessage {
 
 export interface IndexingProgress {
   progress: number
-  phase: 'structural' | 'semantic'
+  phase: 'structural' | 'semantic' | 'architecture'
   message: string
+}
+
+export interface AgentActivityEntry {
+  timestamp: number
+  activity_type: 'analyze' | 'explore_start' | 'explore_result' | 'synthesize' | 'complete' | 'error'
+  message: string
+  iteration?: number
+  requests?: { files: string[]; question: string }[]
+  files?: string[]
+  question?: string
+  summary?: string
+  is_error?: boolean
+  node_names?: string[]
+  total_explorations?: number
+  total_iterations?: number
+  edge_count?: number
+  has_prior_explorations?: boolean
 }
 
 // React Flow types

@@ -139,6 +139,7 @@ class ApiClient {
     onProgress?: (data: any) => void
     onComplete?: (data: any) => void
     onError?: (data: any) => void
+    onActivity?: (data: any) => void
   }) {
     if (this.ws) {
       console.log('Closing existing WebSocket connection')
@@ -173,6 +174,9 @@ class ApiClient {
           case 'indexing_error':
             console.error('❌ Indexing error:', message.data)
             callbacks.onError?.(message.data)
+            break
+          case 'agent_activity':
+            callbacks.onActivity?.(message.data)
             break
           default:
             console.log('Unknown message type:', message.type)

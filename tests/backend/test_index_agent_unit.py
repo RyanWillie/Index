@@ -341,6 +341,9 @@ class TestIndexAgentSkipLogic:
         mock_settings.anthropic_api_key = ""
         mock_settings.openai_api_key = ""
         mock_settings.index_agent_provider = "anthropic"
+        mock_settings.langfuse_enabled = False
+        mock_settings.langfuse_public_key = ""
+        mock_settings.langfuse_secret_key = ""
         monkeypatch.setattr(agent_module, "settings", mock_settings)
 
         # Mock websocket manager
