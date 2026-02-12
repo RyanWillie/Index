@@ -52,6 +52,7 @@ class DatabaseConnection:
                 type TEXT NOT NULL,
                 file_path TEXT NOT NULL,
                 line_number INTEGER,
+                language TEXT,
                 subsystem TEXT,
                 layer TEXT,
                 code_snippet TEXT,
@@ -60,6 +61,12 @@ class DatabaseConnection:
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             )
         """)
+
+        # Idempotent migration: add language column if missing (existing databases)
+        cursor.execute("PRAGMA table_info(components)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if "language" not in columns:
+            cursor.execute("ALTER TABLE components ADD COLUMN language TEXT")
 
         # Relationships table
         cursor.execute("""
@@ -148,10 +155,17 @@ class DatabaseConnection:
                 project_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                metadata TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             )
         """)
+
+        # Idempotent migration: add metadata column if missing (existing databases)
+        cursor.execute("PRAGMA table_info(chat_history)")
+        chat_columns = {row[1] for row in cursor.fetchall()}
+        if "metadata" not in chat_columns:
+            cursor.execute("ALTER TABLE chat_history ADD COLUMN metadata TEXT")
 
         # Architectural nodes table (high-level architecture groupings)
         cursor.execute("""
@@ -204,6 +218,10 @@ class DatabaseConnection:
             ON components(project_id)
         """)
         cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_components_language
+            ON components(language)
+        """)
+        cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_components_subsystem
             ON components(subsystem)
         """)
@@ -230,6 +248,10 @@ class DatabaseConnection:
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_arch_edges_project
             ON architectural_edges(project_id)
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_chat_history_project_created
+            ON chat_history(project_id, created_at)
         """)
 
         conn.commit()

@@ -9,6 +9,7 @@ from models.domain import (
     Proposal,
     Spec,
     Snapshot,
+    ChatHistoryMessage,
     ValidationResult,
     ArchitecturalNode,
     ArchitecturalEdge,
@@ -61,6 +62,28 @@ class ChatMessageResponse(BaseModel):
     message: str
     proposal: Optional[Dict[str, Any]] = None
     usage: Optional[Dict[str, int]] = None
+
+
+class ChatHistoryResponse(BaseModel):
+    """Response containing persisted chat history and availability state."""
+
+    messages: List[ChatHistoryMessage]
+    chat_enabled: bool
+    disabled_reason: Optional[str] = None
+
+
+class ChatStreamStartResponse(BaseModel):
+    """Response after creating a stream request."""
+
+    request_id: str
+    user_message_id: str
+    assistant_message_id: str
+
+
+class ChatMessageMetadataResponse(BaseModel):
+    """Response containing the updated chat message."""
+
+    message: ChatHistoryMessage
 
 
 class ProposalResponse(BaseModel):

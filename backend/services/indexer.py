@@ -1,19 +1,25 @@
-"""Code indexing service - extracts components and relationships from code."""
+"""Code indexing service - orchestrates language-specific indexers."""
 import ast
 import os
+import re
+from collections import defaultdict
 from pathlib import Path
-from typing import List, Dict, Optional, Union
+from typing import List, Dict, Optional, Set, Union
 
 from database.graph_store import graph_store
 from api.websocket import websocket_manager
 from models.domain import Component, Relationship
+from services.language_indexer import LanguageRegistry, IndexResult
+from services.python_indexer import PythonIndexer
+from services.typescript_indexer import TypeScriptIndexer
+from services.cpp_indexer import CppIndexer
 
 
 class IndexerService:
-    """Handles code indexing and AST parsing."""
+    """Orchestrates code indexing across multiple languages."""
 
     def __init__(self):
-        """Initialize indexer service."""
+        """Initialize indexer service with language registry."""
         self.skip_dirs = {
             "venv",
             ".venv",
@@ -26,13 +32,23 @@ class IndexerService:
             "dist",
             "build",
             "*.egg-info",
+            ".next",
+            "coverage",
+            "out",
+            "CMakeFiles",
         }
         self.skip_files = {
             "__init__.py",  # Often empty, adds noise
         }
 
+        # Build language registry
+        self.registry = LanguageRegistry()
+        self.registry.register(PythonIndexer())
+        self.registry.register(TypeScriptIndexer())
+        self.registry.register(CppIndexer())
+
     async def index_project(self, project_id: str, path: str) -> None:
-        """Index a Python project.
+        """Index a project across all supported languages.
 
         Args:
             project_id: Project ID
@@ -48,7 +64,7 @@ class IndexerService:
             import asyncio
             await asyncio.sleep(1.5)
 
-            # Phase 1: Structural indexing (50% of progress)
+            # Phase 1: Structural indexing (0-40% of progress)
             print(f"Sending initial progress event for project {project_id}")
             await websocket_manager.send_message(
                 project_id,
@@ -56,27 +72,38 @@ class IndexerService:
                 {"progress": 0.0, "phase": "structural", "message": "Starting indexing..."},
             )
 
-            # Find all Python files
-            python_files = self._find_python_files(path)
-            print(f"Found {len(python_files)} Python files")
+            # Find all source files across registered languages
+            source_files = self._find_source_files(path)
+            total_files = len(source_files)
+            print(f"Found {total_files} source files ({', '.join(ext + ': ' + str(count) for ext, count in self._count_by_extension(source_files).items())})")
 
-            if not python_files:
+            if not source_files:
                 await graph_store.update_project(project_id, status="error")
                 await websocket_manager.send_message(
                     project_id,
                     "indexing_error",
-                    {"error": "No Python files found in project"},
+                    {"error": "No supported source files found in project"},
                 )
                 return
 
             # Index files with progress updates
-            total_files = len(python_files)
-            for i, file_path in enumerate(python_files):
-                await self._index_file(project_id, path, file_path)
+            all_import_info: List[dict] = []  # Collect import info for post-processing
+
+            for i, file_path in enumerate(source_files):
+                index_result = await self._index_file(project_id, path, file_path)
+                if index_result:
+                    # Collect import info for later relationship resolution
+                    imports = getattr(index_result, "_imports", None)
+                    module_id = getattr(index_result, "_module_id", None)
+                    if imports and module_id:
+                        all_import_info.append({
+                            "module_id": module_id,
+                            "imports": imports,
+                        })
 
                 # Send progress update every 10 files or at completion
                 if (i + 1) % 10 == 0 or i == total_files - 1:
-                    progress = (i + 1) / total_files * 0.5  # 0-50%
+                    progress = (i + 1) / total_files * 0.4  # 0-40%
                     await websocket_manager.send_message(
                         project_id,
                         "indexing_progress",
@@ -87,9 +114,32 @@ class IndexerService:
                         },
                     )
 
+            # Resolve import relationships (post-processing pass)
+            await self._resolve_imports(project_id, all_import_info)
+
+            # Resolve call graph and inheritance from metadata
+            await self._resolve_calls(project_id)
+            await self._resolve_inheritance(project_id)
+
             print(f"Structural indexing complete for project {project_id}")
 
-            # Phase 2: Architecture analysis via Index Agent (50-100% of progress)
+            # Phase 2: Cross-language relationship resolution (40-50%)
+            await websocket_manager.send_message(
+                project_id,
+                "indexing_progress",
+                {"progress": 0.4, "phase": "cross_language", "message": "Resolving cross-language relationships..."},
+            )
+
+            from services.cross_language_resolver import cross_language_resolver
+            await cross_language_resolver.resolve(project_id)
+
+            await websocket_manager.send_message(
+                project_id,
+                "indexing_progress",
+                {"progress": 0.5, "phase": "cross_language", "message": "Cross-language resolution complete"},
+            )
+
+            # Phase 3: Architecture analysis via Index Agent (50-100% of progress)
             await websocket_manager.send_message(
                 project_id,
                 "indexing_progress",
@@ -119,82 +169,76 @@ class IndexerService:
                 project_id, "indexing_error", {"error": str(e)}
             )
 
-    def _find_python_files(self, root_path: str) -> List[str]:
-        """Find all Python files in a directory.
+    def _find_source_files(self, root_path: str) -> List[str]:
+        """Find all source files supported by registered language indexers.
 
         Args:
             root_path: Root directory path
 
         Returns:
-            List of Python file paths
+            Sorted list of source file paths
         """
-        python_files = []
+        source_files = []
         root = Path(root_path)
+        supported_extensions = self.registry.supported_extensions
 
-        for file_path in root.rglob("*.py"):
-            # Skip directories we want to ignore
-            if any(skip in file_path.parts for skip in self.skip_dirs):
-                continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            # Prune skipped directories in-place
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in self.skip_dirs and not any(d.endswith(s.lstrip("*")) for s in self.skip_dirs if "*" in s)
+            ]
 
-            # Skip specific files
-            if file_path.name in self.skip_files:
-                continue
+            for filename in filenames:
+                # Skip specific files
+                if filename in self.skip_files:
+                    continue
 
-            python_files.append(str(file_path))
+                # Check extension
+                _, ext = os.path.splitext(filename)
+                if ext in supported_extensions:
+                    source_files.append(os.path.join(dirpath, filename))
 
-        return sorted(python_files)
+        return sorted(source_files)
 
-    async def _index_file(self, project_id: str, root_path: str, file_path: str) -> None:
-        """Index a single Python file.
+    def _count_by_extension(self, files: List[str]) -> Dict[str, int]:
+        """Count files by extension for logging."""
+        counts: Dict[str, int] = {}
+        for f in files:
+            _, ext = os.path.splitext(f)
+            counts[ext] = counts.get(ext, 0) + 1
+        return counts
+
+    async def _index_file(self, project_id: str, root_path: str, file_path: str) -> Optional[IndexResult]:
+        """Index a single source file using the appropriate language indexer.
 
         Args:
             project_id: Project ID
             root_path: Project root path
             file_path: File path to index
+
+        Returns:
+            IndexResult or None on error
         """
         try:
-            # Read file content
-            with open(file_path, "r", encoding="utf-8") as f:
-                content = f.read()
+            _, ext = os.path.splitext(file_path)
+            indexer = self.registry.get_indexer(ext)
 
-            # Parse with AST
-            tree = ast.parse(content, filename=file_path)
+            if not indexer:
+                return None
 
-            # Get relative path for cleaner display
-            rel_path = os.path.relpath(file_path, root_path)
+            result = indexer.index_file(project_id, root_path, file_path)
 
-            # Extract module-level info
-            module_name = self._path_to_module_name(rel_path)
+            # Store components and relationships
+            for component in result.components:
+                await graph_store.create_component(component)
 
-            # Index module as a component
-            module_id = self._generate_id(project_id, module_name)
-            module_component = Component(
-                id=module_id,
-                project_id=project_id,
-                name=module_name,
-                type="module",
-                file_path=rel_path,
-                line_number=1,
-                metadata={"full_path": file_path},
-            )
-            await graph_store.create_component(module_component)
+            for relationship in result.relationships:
+                await graph_store.create_relationship(relationship)
 
-            # Extract imports
-            imports = self._extract_imports(tree)
-            await self._index_imports(project_id, module_id, imports)
-
-            # Extract classes and functions
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ClassDef):
-                    await self._index_class(project_id, module_id, node, rel_path, content)
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.col_offset == 0:
-                    # Only top-level functions (col_offset == 0)
-                    await self._index_function(
-                        project_id, module_id, node, rel_path, content, is_method=False
-                    )
+            return result
 
         except SyntaxError as e:
-            # Skip files with syntax errors (might be Python 2 code)
             print(f"Syntax error in {file_path}: {e}")
             await graph_store.log_error(
                 "indexer_syntax", f"Syntax error in {file_path}: {e}", project_id=project_id
@@ -204,251 +248,298 @@ class IndexerService:
             await graph_store.log_error(
                 "indexer_file", f"Error in {file_path}: {e}", project_id=project_id
             )
+        return None
 
-    async def _index_class(
-        self,
-        project_id: str,
-        module_id: str,
-        node: ast.ClassDef,
-        file_path: str,
-        content: str,
-    ) -> None:
-        """Index a class definition.
+    @staticmethod
+    def _normalize_import_path(module_name: str) -> str:
+        """Normalize an import path for suffix matching.
+
+        Handles TS relative paths (./foo, ../bar) and converts / to .
+        """
+        # Strip leading ./ or ../
+        normalized = re.sub(r'^\.\.?/', '', module_name)
+        # Convert / to . for dot-separated module names
+        normalized = normalized.replace('/', '.')
+        return normalized
+
+    async def _resolve_imports(self, project_id: str, import_info_list: List[dict]) -> None:
+        """Resolve import relationships after all files are indexed.
 
         Args:
             project_id: Project ID
-            module_id: Parent module ID
-            node: AST ClassDef node
-            file_path: File path
-            content: File content
+            import_info_list: List of {module_id, imports} dicts
         """
-        class_name = node.name
-        class_id = self._generate_id(module_id, class_name)
+        for info in import_info_list:
+            module_id = info["module_id"]
+            imports = info["imports"]
 
-        # Extract code snippet
-        code_snippet = self._extract_code_snippet(content, node.lineno, node.end_lineno)
+            for imp in imports:
+                module_name = imp.get("module", "")
+                names = imp.get("names", [])
 
-        # Extract base classes
-        base_classes = [self._get_name(base) for base in node.bases]
+                if not module_name:
+                    continue
 
-        # Create component
-        component = Component(
-            id=class_id,
-            project_id=project_id,
-            name=class_name,
-            type="class",
-            file_path=file_path,
-            line_number=node.lineno,
-            code_snippet=code_snippet,
-            metadata={
-                "bases": base_classes,
-                "methods": [m.name for m in node.body if isinstance(m, ast.FunctionDef)],
-                "docstring": ast.get_docstring(node),
-            },
-        )
-        await graph_store.create_component(component)
+                # Normalize import path for matching
+                normalized = self._normalize_import_path(module_name)
 
-        # Create relationship to module
-        rel = Relationship(
-            id=self._relationship_id(module_id, "contains", class_id),
-            project_id=project_id,
-            source_id=module_id,
-            target_id=class_id,
-            type="contains",
-            metadata={},
-        )
-        await graph_store.create_relationship(rel)
-
-        # Index inheritance relationships (will resolve later)
-        for base_class in base_classes:
-            if base_class and base_class != "object":
-                # Store inheritance info in metadata for now
-                # Will create relationships after all components are indexed
-                pass
-
-        # Index methods
-        for item in node.body:
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                await self._index_function(
-                    project_id, class_id, item, file_path, content, is_method=True
+                # Use suffix matching to handle relative imports
+                target_component = await graph_store.find_component_by_name_suffix(
+                    project_id, normalized, component_type="module"
                 )
 
-    async def _index_function(
+                if target_component:
+                    rel_id = f"{module_id}->imports->{target_component.id}"
+                    rel = Relationship(
+                        id=rel_id,
+                        project_id=project_id,
+                        source_id=module_id,
+                        target_id=target_component.id,
+                        type="imports",
+                        metadata={"names": names},
+                    )
+                    await graph_store.create_relationship(rel)
+
+    # Builtins and common stdlib names to skip during call resolution
+    _SKIP_CALLS: Set[str] = {
+        "print", "len", "str", "int", "float", "bool", "list", "dict", "set",
+        "tuple", "range", "enumerate", "zip", "map", "filter", "sorted",
+        "reversed", "isinstance", "issubclass", "hasattr", "getattr", "setattr",
+        "super", "type", "id", "repr", "abs", "min", "max", "sum", "any", "all",
+        "open", "next", "iter", "hash", "vars", "dir", "hex", "oct", "bin",
+        "chr", "ord", "format", "input", "round", "property", "staticmethod",
+        "classmethod", "ValueError", "TypeError", "KeyError", "IndexError",
+        "RuntimeError", "AttributeError", "NotImplementedError", "Exception",
+        "StopIteration", "FileNotFoundError", "OSError", "IOError",
+        "HTTPException", "JSONResponse", "Response", "Request",
+        "json.dumps", "json.loads", "json.load", "json.dump",
+        "os.path.join", "os.path.exists", "os.path.dirname",
+        "os.walk", "os.listdir", "os.makedirs",
+        "Path", "uuid.uuid4",
+        "console.log", "console.error", "console.warn",
+        "Promise.all", "Promise.resolve", "Promise.reject",
+        "Object.keys", "Object.values", "Object.entries",
+        "Array.isArray", "JSON.parse", "JSON.stringify",
+        "Math.floor", "Math.ceil", "Math.round", "Math.max", "Math.min",
+        "setTimeout", "setInterval", "clearTimeout", "clearInterval",
+        "require", "module.exports",
+    }
+
+    async def _resolve_calls(self, project_id: str) -> None:
+        """Resolve metadata.calls into calls relationship edges.
+
+        Uses heuristic matching: direct name match, dotted call disambiguation,
+        and self/this stripping. Skips ambiguous matches to avoid false positives.
+        """
+        all_components = await graph_store.get_all_components(project_id)
+
+        # Build lookup: short name -> list of components
+        name_index: Dict[str, List[Component]] = defaultdict(list)
+        for comp in all_components:
+            # Index by the last part of the component name (after last ::)
+            short_name = comp.name
+            name_index[short_name].append(comp)
+
+        # Also build a map of component id -> component for parent lookups
+        id_lookup = {c.id: c for c in all_components}
+
+        for comp in all_components:
+            calls_list = comp.metadata.get("calls", [])
+            if not calls_list:
+                continue
+
+            for call_str in calls_list:
+                if not call_str or not isinstance(call_str, str):
+                    continue
+
+                # Strip self. / this. prefix
+                cleaned = re.sub(r'^(self|this)\.', '', call_str)
+
+                # Skip builtins/stdlib
+                if cleaned in self._SKIP_CALLS:
+                    continue
+
+                # Skip anything that looks like a chained property access with 3+ dots
+                # (e.g., "os.path.join" — likely stdlib)
+                if cleaned.count('.') >= 2:
+                    continue
+
+                target = self._resolve_single_call(
+                    cleaned, comp, name_index, id_lookup
+                )
+                if target and target.id != comp.id:
+                    rel_id = f"{comp.id}->calls->{target.id}"
+                    rel = Relationship(
+                        id=rel_id,
+                        project_id=project_id,
+                        source_id=comp.id,
+                        target_id=target.id,
+                        type="calls",
+                        metadata={"call_expr": call_str},
+                    )
+                    await graph_store.create_relationship(rel)
+
+    def _resolve_single_call(
         self,
-        project_id: str,
-        parent_id: str,
-        node: Union[ast.FunctionDef, ast.AsyncFunctionDef],
-        file_path: str,
-        content: str,
-        is_method: bool = False,
-    ) -> None:
-        """Index a function or method definition.
+        call_str: str,
+        caller: Component,
+        name_index: Dict[str, List[Component]],
+        id_lookup: Dict[str, Component],
+    ) -> Optional[Component]:
+        """Resolve a single call string to a target component.
 
-        Args:
-            project_id: Project ID
-            parent_id: Parent (module or class) ID
-            node: AST FunctionDef node
-            file_path: File path
-            content: File content
-            is_method: Whether this is a method
+        Returns None if ambiguous or no match found.
         """
-        func_name = node.name
-        func_id = self._generate_id(parent_id, func_name)
+        if '.' in call_str:
+            # Dotted call: "store.create_project" -> method "create_project"
+            parts = call_str.split('.')
+            qualifier = parts[0]  # e.g., "store", "graph_store"
+            method_name = parts[-1]
 
-        # Extract code snippet
-        code_snippet = self._extract_code_snippet(content, node.lineno, node.end_lineno)
+            candidates = name_index.get(method_name, [])
+            if not candidates:
+                return None
 
-        # Extract function calls
-        calls = self._extract_function_calls(node)
+            # Filter to methods/functions
+            candidates = [c for c in candidates if c.type in ("method", "function")]
+            if not candidates:
+                return None
 
-        # Extract parameters
-        params = [arg.arg for arg in node.args.args]
+            # Disambiguate using qualifier against parent class/module name
+            qualified = []
+            for cand in candidates:
+                parent_id = "::".join(cand.id.split("::")[:-1])
+                parent = id_lookup.get(parent_id)
+                if parent:
+                    parent_lower = parent.name.lower().replace('_', '')
+                    qualifier_lower = qualifier.lower().replace('_', '')
+                    if qualifier_lower in parent_lower or parent_lower in qualifier_lower:
+                        qualified.append(cand)
 
-        # Create component
-        component = Component(
-            id=func_id,
-            project_id=project_id,
-            name=func_name,
-            type="method" if is_method else "function",
-            file_path=file_path,
-            line_number=node.lineno,
-            code_snippet=code_snippet,
-            metadata={
-                "params": params,
-                "calls": calls,
-                "docstring": ast.get_docstring(node),
-                "is_async": isinstance(node, ast.AsyncFunctionDef),
-            },
-        )
-        await graph_store.create_component(component)
+            if len(qualified) == 1:
+                return qualified[0]
 
-        # Create relationship to parent
-        rel = Relationship(
-            id=self._relationship_id(parent_id, "contains", func_id),
-            project_id=project_id,
-            source_id=parent_id,
-            target_id=func_id,
-            type="contains",
-            metadata={},
-        )
-        await graph_store.create_relationship(rel)
+            # If still ambiguous, prefer same-module component
+            caller_module = "::".join(caller.id.split("::")[:2])
+            same_module = [c for c in candidates if c.id.startswith(caller_module + "::")]
+            if len(same_module) == 1:
+                return same_module[0]
 
-        # Store function calls for later relationship creation
-        # (after all components are indexed)
+            return None
+        else:
+            # Direct call: "HelperClass" or "helper_func"
+            candidates = name_index.get(call_str, [])
+            if not candidates:
+                return None
 
-    async def _index_imports(
-        self, project_id: str, module_id: str, imports: List[Dict[str, str]]
-    ) -> None:
-        """Index import statements.
+            # Filter out modules (we want classes, functions, methods)
+            candidates = [c for c in candidates if c.type != "module"]
+            if len(candidates) == 1:
+                return candidates[0]
 
-        Args:
-            project_id: Project ID
-            module_id: Module ID
-            imports: List of import info dicts
-        """
-        for imp in imports:
-            module_name = imp["module"]
-            names = imp.get("names", [])
+            # Disambiguate: prefer same-module components
+            caller_module = "::".join(caller.id.split("::")[:2])
+            same_module = [c for c in candidates if c.id.startswith(caller_module + "::")]
+            if len(same_module) == 1:
+                return same_module[0]
 
-            # Try to find the imported module in our project
-            target_component = await graph_store.find_component_by_name(
-                project_id, module_name
-            )
+            # Still ambiguous — skip to avoid false positives
+            return None
 
-            if target_component:
-                # Create import relationship
+    async def _resolve_inheritance(self, project_id: str) -> None:
+        """Resolve metadata.bases/extends into inherits relationship edges."""
+        all_components = await graph_store.get_all_components(project_id)
+
+        # Build lookup: name -> list of class/struct/interface components
+        class_index: Dict[str, List[Component]] = defaultdict(list)
+        for comp in all_components:
+            if comp.type in ("class", "struct", "interface"):
+                class_index[comp.name].append(comp)
+
+        for comp in all_components:
+            if comp.type not in ("class", "struct", "interface"):
+                continue
+
+            # Collect base names from both 'bases' and 'extends'
+            base_names = []
+            base_names.extend(comp.metadata.get("bases", []))
+            base_names.extend(comp.metadata.get("extends", []))
+
+            for base_name in base_names:
+                if not base_name or not isinstance(base_name, str):
+                    continue
+
+                # Strip dotted prefix: "abc.ABC" -> "ABC"
+                short_name = base_name.rsplit('.', 1)[-1]
+
+                candidates = class_index.get(short_name, [])
+                if not candidates:
+                    continue
+
+                # Don't self-inherit
+                candidates = [c for c in candidates if c.id != comp.id]
+                if not candidates:
+                    continue
+
+                # Prefer same-language match
+                same_lang = [c for c in candidates if c.language == comp.language]
+                if len(same_lang) == 1:
+                    target = same_lang[0]
+                elif len(candidates) == 1:
+                    target = candidates[0]
+                else:
+                    # Ambiguous — skip
+                    continue
+
+                rel_id = f"{comp.id}->inherits->{target.id}"
                 rel = Relationship(
-                    id=self._relationship_id(module_id, "imports", target_component.id),
+                    id=rel_id,
                     project_id=project_id,
-                    source_id=module_id,
-                    target_id=target_component.id,
-                    type="imports",
-                    metadata={"names": names},
+                    source_id=comp.id,
+                    target_id=target.id,
+                    type="inherits",
+                    metadata={"base_name": base_name},
                 )
                 await graph_store.create_relationship(rel)
 
+    # Legacy helper methods kept for backward compatibility with tests
+    def _generate_id(self, *parts: str) -> str:
+        return "::".join([p for p in parts if p])
+
+    def _relationship_id(self, source_id: str, rel_type: str, target_id: str) -> str:
+        return f"{source_id}->{rel_type}->{target_id}"
+
+    def _path_to_module_name(self, rel_path: str) -> str:
+        module = rel_path.replace(".py", "").replace("/", ".").replace("\\", ".")
+        return module
+
     def _extract_imports(self, tree: ast.AST) -> List[Dict[str, str]]:
-        """Extract import statements from AST.
-
-        Args:
-            tree: AST tree
-
-        Returns:
-            List of import info dicts
-        """
         imports = []
-
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     imports.append(
-                        {
-                            "module": alias.name,
-                            "names": [alias.asname or alias.name],
-                        }
+                        {"module": alias.name, "names": [alias.asname or alias.name]}
                     )
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 names = [alias.name for alias in node.names]
                 imports.append({"module": module, "names": names})
-
         return imports
-
-    def _extract_function_calls(
-        self, node: Union[ast.FunctionDef, ast.AsyncFunctionDef]
-    ) -> List[str]:
-        """Extract function calls from a function.
-
-        Args:
-            node: FunctionDef or AsyncFunctionDef node
-
-        Returns:
-            List of called function names
-        """
-        calls = []
-
-        for child in ast.walk(node):
-            if isinstance(child, ast.Call):
-                func_name = self._get_name(child.func)
-                if func_name:
-                    calls.append(func_name)
-
-        return list(set(calls))  # Remove duplicates
 
     def _extract_code_snippet(
         self, content: str, start_line: int, end_line: Optional[int] = None
     ) -> str:
-        """Extract code snippet from content.
-
-        Args:
-            content: File content
-            start_line: Start line (1-indexed)
-            end_line: End line (1-indexed), or None for single line
-
-        Returns:
-            Code snippet (max 10 lines)
-        """
         lines = content.split("\n")
         start_idx = max(0, start_line - 1)
         end_idx = end_line if end_line else start_line
-
-        # Limit to 10 lines max
         snippet_lines = lines[start_idx:min(end_idx, start_idx + 10)]
         return "\n".join(snippet_lines)
 
     def _get_name(self, node: ast.AST) -> Optional[str]:
-        """Get name from an AST node.
-
-        Args:
-            node: AST node
-
-        Returns:
-            Name string or None
-        """
         if isinstance(node, ast.Name):
             return node.id
         elif isinstance(node, ast.Attribute):
-            # For chained attributes like a.b.c, return the full chain
             parts = []
             current = node
             while isinstance(current, ast.Attribute):
@@ -458,43 +549,6 @@ class IndexerService:
                 parts.insert(0, current.id)
             return ".".join(parts) if parts else None
         return None
-
-    def _path_to_module_name(self, rel_path: str) -> str:
-        """Convert file path to module name.
-
-        Args:
-            rel_path: Relative file path
-
-        Returns:
-            Module name
-        """
-        # Remove .py extension and convert slashes to dots
-        module = rel_path.replace(".py", "").replace("/", ".").replace("\\", ".")
-        return module
-
-    def _generate_id(self, *parts: str) -> str:
-        """Generate a hierarchical component ID.
-
-        Args:
-            parts: ID parts to join
-
-        Returns:
-            Hierarchical ID
-        """
-        return "::".join([p for p in parts if p])
-
-    def _relationship_id(self, source_id: str, rel_type: str, target_id: str) -> str:
-        """Generate a stable relationship ID.
-
-        Args:
-            source_id: Source component ID
-            rel_type: Relationship type
-            target_id: Target component ID
-
-        Returns:
-            Relationship ID
-        """
-        return f"{source_id}->{rel_type}->{target_id}"
 
 
 indexer_service = IndexerService()

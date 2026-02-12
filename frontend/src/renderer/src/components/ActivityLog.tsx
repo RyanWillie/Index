@@ -113,9 +113,10 @@ function ActivityEntry({ entry }: { entry: AgentActivityEntry }) {
   )
 }
 
-export default function ActivityLog() {
+export default function ActivityLog({ forceRender = false }: { forceRender?: boolean }) {
   const { agentActivityLog, showActivityLog, isIndexing, toggleActivityLog } = useProjectStore()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const expanded = forceRender || showActivityLog
 
   // Auto-scroll to bottom on new entries
   useEffect(() => {
@@ -125,46 +126,62 @@ export default function ActivityLog() {
   }, [agentActivityLog.length])
 
   // Don't render if no activity and not indexing
-  if (agentActivityLog.length === 0 && !isIndexing) return null
+  if (!forceRender && agentActivityLog.length === 0 && !isIndexing) return null
 
   return (
     <div className="border-t border-border bg-surface">
       {/* Header — always visible, acts as toggle */}
-      <button
-        onClick={toggleActivityLog}
-        className="w-full flex items-center justify-between px-4 py-2 hover:bg-surface-light transition-colors duration-150"
-      >
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-cream-faint uppercase tracking-[0.15em]">
-            Agent Activity
-          </span>
-          <span className="text-[10px] font-mono text-cream-faint">
-            {agentActivityLog.length}
-          </span>
-          {isIndexing && (
-            <span className="w-1.5 h-1.5 rounded-full bg-copper animate-pulse" />
-          )}
+      {forceRender ? (
+        <div className="w-full flex items-center justify-between px-4 py-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-semibold text-cream-faint uppercase tracking-[0.15em]">
+              Agent Activity
+            </span>
+            <span className="text-[10px] font-mono text-cream-faint">
+              {agentActivityLog.length}
+            </span>
+            {isIndexing && (
+              <span className="w-1.5 h-1.5 rounded-full bg-copper animate-pulse" />
+            )}
+          </div>
         </div>
-        <svg
-          className={`w-3.5 h-3.5 text-cream-faint transition-transform duration-200 ${showActivityLog ? 'rotate-180' : ''}`}
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          strokeWidth={1.5}
+      ) : (
+        <button
+          onClick={toggleActivityLog}
+          className="w-full flex items-center justify-between px-4 py-2 hover:bg-surface-light transition-colors duration-150"
         >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5" />
-        </svg>
-      </button>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-semibold text-cream-faint uppercase tracking-[0.15em]">
+              Agent Activity
+            </span>
+            <span className="text-[10px] font-mono text-cream-faint">
+              {agentActivityLog.length}
+            </span>
+            {isIndexing && (
+              <span className="w-1.5 h-1.5 rounded-full bg-copper animate-pulse" />
+            )}
+          </div>
+          <svg
+            className={`w-3.5 h-3.5 text-cream-faint transition-transform duration-200 ${showActivityLog ? 'rotate-180' : ''}`}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+            strokeWidth={1.5}
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5" />
+          </svg>
+        </button>
+      )}
 
       {/* Scrollable log */}
-      {showActivityLog && (
+      {expanded && (
         <div
           ref={scrollRef}
-          className="max-h-48 overflow-y-auto px-4 pb-3 space-y-0.5"
+          className={`${forceRender ? 'h-[260px]' : 'max-h-48'} overflow-y-auto px-4 pb-3 space-y-0.5`}
         >
           {agentActivityLog.length === 0 ? (
             <div className="text-[11px] text-cream-faint italic py-2">
-              Waiting for agent activity...
+              No activity yet.
             </div>
           ) : (
             agentActivityLog.map((entry, i) => (

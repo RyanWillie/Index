@@ -3,7 +3,7 @@ import TopBar from './components/TopBar'
 import GraphView from './components/GraphView'
 import SidePanel from './components/SidePanel'
 import DetailPanel from './components/DetailPanel'
-import ActivityLog from './components/ActivityLog'
+import AgentDock from './components/AgentDock'
 import { useProjectStore } from './stores/projectStore'
 
 function App() {
@@ -32,7 +32,7 @@ function App() {
           <div className="flex-1 relative bg-dotgrid bg-contour">
             <GraphView />
           </div>
-          <ActivityLog />
+          <AgentDock />
         </div>
 
         {/* Detail Panel */}

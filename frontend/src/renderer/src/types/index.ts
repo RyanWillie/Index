@@ -14,9 +14,10 @@ export interface Component {
   id: string
   project_id: string
   name: string
-  type: 'module' | 'class' | 'function' | 'method'
+  type: 'module' | 'class' | 'struct' | 'function' | 'method' | 'namespace' | 'component' | 'interface' | 'type_alias' | 'hook' | 'enum'
   file_path: string
   line_number?: number
+  language?: 'python' | 'typescript' | 'javascript' | 'cpp'
   subsystem?: string
   layer?: string
   code_snippet?: string
@@ -29,7 +30,7 @@ export interface Relationship {
   project_id: string
   source_id: string
   target_id: string
-  type: 'imports' | 'contains' | 'calls' | 'inherits' | 'uses'
+  type: 'imports' | 'contains' | 'calls' | 'inherits' | 'uses' | 'api_call' | 'ws_event' | 'type_contract'
   metadata?: Record<string, any>
   created_at?: string
 }
@@ -109,7 +110,7 @@ export interface WebSocketMessage {
 
 export interface IndexingProgress {
   progress: number
-  phase: 'structural' | 'semantic' | 'architecture'
+  phase: 'structural' | 'semantic' | 'architecture' | 'cross_language'
   message: string
 }
 
@@ -128,6 +129,88 @@ export interface AgentActivityEntry {
   total_iterations?: number
   edge_count?: number
   has_prior_explorations?: boolean
+}
+
+export type ChatRole = 'user' | 'assistant' | 'system'
+
+export interface ChatMessageMetadata {
+  status?: 'pending' | 'streaming' | 'completed' | 'canceled' | 'error'
+  request_id?: string
+  proposal?: Record<string, any> | null
+  proposal_id?: string
+  proposal_status?: 'pending' | 'applied' | 'rejected'
+  validation?: {
+    valid: boolean
+    issues: string[]
+    warnings: string[]
+  }
+  spec_id?: string
+  spec_title?: string
+  usage?: {
+    input_tokens: number
+    output_tokens: number
+  }
+  mode?: 'sync' | 'stream'
+  error?: string
+  content_length?: number
+  [key: string]: any
+}
+
+export interface ChatMessage {
+  id: string
+  project_id: string
+  role: ChatRole
+  content: string
+  metadata: ChatMessageMetadata
+  created_at?: string
+}
+
+export interface ChatHistoryResponse {
+  messages: ChatMessage[]
+  chat_enabled: boolean
+  disabled_reason: string | null
+}
+
+export interface ChatStreamStartResponse {
+  request_id: string
+  user_message_id: string
+  assistant_message_id: string
+}
+
+export interface ChatStreamStartedEvent {
+  request_id: string
+  user_message_id: string
+  assistant_message_id: string
+}
+
+export interface ChatStreamChunkEvent {
+  request_id: string
+  assistant_message_id: string
+  chunk: string
+  content: string
+}
+
+export interface ChatStreamCompletedEvent {
+  request_id: string
+  assistant_message_id: string
+  content: string
+  proposal?: Record<string, any> | null
+  usage?: {
+    input_tokens: number
+    output_tokens: number
+  } | null
+}
+
+export interface ChatStreamCanceledEvent {
+  request_id: string
+  assistant_message_id: string
+  content: string
+}
+
+export interface ChatStreamErrorEvent {
+  request_id: string
+  assistant_message_id: string
+  error: string
 }
 
 // React Flow types

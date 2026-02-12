@@ -10,9 +10,10 @@ class Component(BaseModel):
     id: str
     project_id: str
     name: str
-    type: str  # 'class', 'function', 'module'
+    type: str  # 'class', 'function', 'module', 'method', 'component', 'interface', 'type_alias', 'hook', 'enum'
     file_path: str
     line_number: Optional[int] = None
+    language: Optional[str] = None  # 'python', 'typescript', 'javascript'
     subsystem: Optional[str] = None
     layer: Optional[str] = None
     code_snippet: Optional[str] = None
@@ -158,6 +159,17 @@ class Spec(BaseModel):
     proposal_id: Optional[str] = None
     title: str
     content: str  # Markdown content
+    created_at: Optional[datetime] = None
+
+
+class ChatHistoryMessage(BaseModel):
+    """Represents a persisted chat message for a project."""
+
+    id: str
+    project_id: str
+    role: str  # 'user' | 'assistant' | 'system'
+    content: str
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     created_at: Optional[datetime] = None
 
 

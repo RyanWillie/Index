@@ -3,6 +3,7 @@ import json
 import uuid
 from typing import List, Optional, Dict, Any
 from datetime import datetime
+from pathlib import Path
 from database.connection import db
 from models.domain import (
     Project,
@@ -12,6 +13,7 @@ from models.domain import (
     Snapshot,
     Proposal,
     Spec,
+    ChatHistoryMessage,
     ArchitecturalNode,
     ArchitecturalEdge,
 )
@@ -40,6 +42,7 @@ class GraphStore:
             Created project
         """
         project_id = str(uuid.uuid4())
+        normalized_path = self._normalize_project_path(path)
         cursor = self.conn.cursor()
 
         cursor.execute(
@@ -50,7 +53,7 @@ class GraphStore:
             (
                 project_id,
                 name,
-                path,
+                normalized_path,
                 "indexing",
                 json.dumps(metadata or {}),
             ),
@@ -58,6 +61,48 @@ class GraphStore:
         self.conn.commit()
 
         return await self.get_project(project_id)
+
+    async def find_project_by_path(self, path: str) -> Optional[Project]:
+        """Find the most relevant project by path.
+
+        Prefers indexed projects, then most recently updated.
+        """
+        normalized_path = self._normalize_project_path(path)
+        expanded_path = str(Path(path).expanduser())
+        raw_path = str(path)
+        candidate_paths = list(dict.fromkeys([normalized_path, expanded_path, raw_path]))
+        placeholders = ",".join("?" * len(candidate_paths))
+
+        cursor = self.conn.cursor()
+        cursor.execute(
+            f"""
+            SELECT * FROM projects
+            WHERE path IN ({placeholders})
+            ORDER BY
+                CASE status
+                    WHEN 'indexed' THEN 0
+                    WHEN 'indexing' THEN 1
+                    WHEN 'analyzing' THEN 2
+                    ELSE 3
+                END,
+                updated_at DESC
+            LIMIT 1
+            """,
+            candidate_paths,
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None
+
+        return Project(
+            id=row["id"],
+            name=row["name"],
+            path=row["path"],
+            status=row["status"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+        )
 
     async def get_project(self, project_id: str) -> Optional[Project]:
         """Get project by ID.
@@ -123,8 +168,8 @@ class GraphStore:
         cursor.execute(
             """
             INSERT INTO components
-            (id, project_id, name, type, file_path, line_number, subsystem, layer, code_snippet, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, project_id, name, type, file_path, line_number, language, subsystem, layer, code_snippet, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 component.id,
@@ -133,6 +178,7 @@ class GraphStore:
                 component.type,
                 component.file_path,
                 component.line_number,
+                component.language,
                 component.subsystem,
                 component.layer,
                 component.code_snippet,
@@ -223,6 +269,54 @@ class GraphStore:
 
         return self._row_to_component(row)
 
+    async def find_component_by_name_suffix(
+        self, project_id: str, suffix: str, component_type: Optional[str] = None
+    ) -> Optional[Component]:
+        """Find a component whose name ends with the given suffix.
+
+        Tries exact match first, then falls back to suffix matching.
+        If multiple matches, prefers the shortest name (most specific).
+
+        Args:
+            project_id: Project ID
+            suffix: Name suffix to match (e.g. "database.graph_store")
+            component_type: Optional type filter (e.g. "module")
+
+        Returns:
+            Best matching Component or None
+        """
+        cursor = self.conn.cursor()
+
+        # Try exact match first
+        query = "SELECT * FROM components WHERE project_id = ? AND name = ?"
+        params: list = [project_id, suffix]
+        if component_type:
+            query += " AND type = ?"
+            params.append(component_type)
+        cursor.execute(query, params)
+        row = cursor.fetchone()
+        if row:
+            return self._row_to_component(row)
+
+        # Fall back to suffix match
+        like_pattern = f"%.{suffix}"
+        query = "SELECT * FROM components WHERE project_id = ? AND name LIKE ?"
+        params = [project_id, like_pattern]
+        if component_type:
+            query += " AND type = ?"
+            params.append(component_type)
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+
+        if not rows:
+            return None
+        if len(rows) == 1:
+            return self._row_to_component(rows[0])
+
+        # Multiple matches: prefer shortest name (most specific)
+        rows.sort(key=lambda r: len(r["name"]))
+        return self._row_to_component(rows[0])
+
     async def update_component(
         self,
         component_id: str,
@@ -271,7 +365,7 @@ class GraphStore:
         cursor = self.conn.cursor()
         cursor.execute(
             """
-            INSERT INTO relationships
+            INSERT OR REPLACE INTO relationships
             (id, project_id, source_id, target_id, type, metadata)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
@@ -531,6 +625,151 @@ class GraphStore:
             )
 
         return snapshots
+
+    # Chat history operations
+
+    async def create_chat_message(
+        self,
+        project_id: str,
+        role: str,
+        content: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        message_id: Optional[str] = None,
+    ) -> ChatHistoryMessage:
+        """Create a persisted chat message.
+
+        Args:
+            project_id: Project ID
+            role: Message role ('user' or 'assistant')
+            content: Message content
+            metadata: Optional message metadata
+            message_id: Optional pre-generated ID
+
+        Returns:
+            Created chat message
+        """
+        resolved_id = message_id or str(uuid.uuid4())
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO chat_history (id, project_id, role, content, metadata)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                resolved_id,
+                project_id,
+                role,
+                content,
+                json.dumps(metadata or {}),
+            ),
+        )
+        self.conn.commit()
+
+        message = await self.get_chat_message(resolved_id)
+        if not message:
+            raise ValueError("Failed to create chat message")
+        return message
+
+    async def get_chat_message(self, message_id: str) -> Optional[ChatHistoryMessage]:
+        """Get a chat message by ID.
+
+        Args:
+            message_id: Message ID
+
+        Returns:
+            Chat message or None
+        """
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT * FROM chat_history WHERE id = ?", (message_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return self._row_to_chat_message(row)
+
+    async def list_chat_history(
+        self, project_id: str, limit: Optional[int] = None
+    ) -> List[ChatHistoryMessage]:
+        """List persisted chat messages for a project.
+
+        Args:
+            project_id: Project ID
+            limit: Optional max message count (most-recent window)
+
+        Returns:
+            List of chat messages ordered oldest -> newest
+        """
+        cursor = self.conn.cursor()
+
+        if limit and limit > 0:
+            cursor.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM chat_history
+                    WHERE project_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?
+                )
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (project_id, limit),
+            )
+        else:
+            cursor.execute(
+                """
+                SELECT * FROM chat_history
+                WHERE project_id = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (project_id,),
+            )
+
+        rows = cursor.fetchall()
+        return [self._row_to_chat_message(row) for row in rows]
+
+    async def update_chat_message_content(self, message_id: str, content: str) -> None:
+        """Update the content of an existing chat message.
+
+        Args:
+            message_id: Message ID
+            content: New message content
+        """
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "UPDATE chat_history SET content = ? WHERE id = ?",
+            (content, message_id),
+        )
+        self.conn.commit()
+
+    async def update_chat_message_metadata(
+        self, message_id: str, updates: Dict[str, Any]
+    ) -> ChatHistoryMessage:
+        """Patch metadata fields on an existing chat message.
+
+        Args:
+            message_id: Message ID
+            updates: Metadata fields to merge
+
+        Returns:
+            Updated chat message
+        """
+        message = await self.get_chat_message(message_id)
+        if not message:
+            raise ValueError(f"Chat message {message_id} not found")
+
+        merged_metadata = dict(message.metadata)
+        merged_metadata.update(updates)
+
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "UPDATE chat_history SET metadata = ? WHERE id = ?",
+            (json.dumps(merged_metadata), message_id),
+        )
+        self.conn.commit()
+
+        updated = await self.get_chat_message(message_id)
+        if not updated:
+            raise ValueError(f"Chat message {message_id} not found after update")
+        return updated
 
     # Proposal operations
 
@@ -968,8 +1207,22 @@ class GraphStore:
 
     # Helper methods
 
+    def _normalize_project_path(self, path: str) -> str:
+        """Normalize project path for stable dedupe."""
+        try:
+            return str(Path(path).expanduser().resolve())
+        except Exception:
+            return str(Path(path).expanduser())
+
     def _row_to_component(self, row) -> Component:
         """Convert database row to Component model."""
+        # Handle both old databases (no language column) and new ones
+        language = None
+        try:
+            language = row["language"]
+        except (IndexError, KeyError):
+            pass
+
         return Component(
             id=row["id"],
             project_id=row["project_id"],
@@ -977,6 +1230,7 @@ class GraphStore:
             type=row["type"],
             file_path=row["file_path"],
             line_number=row["line_number"],
+            language=language,
             subsystem=row["subsystem"],
             layer=row["layer"],
             code_snippet=row["code_snippet"],
@@ -992,6 +1246,17 @@ class GraphStore:
             source_id=row["source_id"],
             target_id=row["target_id"],
             type=row["type"],
+            metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+            created_at=row["created_at"],
+        )
+
+    def _row_to_chat_message(self, row) -> ChatHistoryMessage:
+        """Convert database row to ChatHistoryMessage model."""
+        return ChatHistoryMessage(
+            id=row["id"],
+            project_id=row["project_id"],
+            role=row["role"],
+            content=row["content"],
             metadata=json.loads(row["metadata"]) if row["metadata"] else {},
             created_at=row["created_at"],
         )

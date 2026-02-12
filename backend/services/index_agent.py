@@ -7,10 +7,12 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
+from urllib.parse import urlparse
 
 import anthropic
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -20,7 +22,16 @@ from langgraph.graph import END, StateGraph
 from api.websocket import websocket_manager
 from config import settings
 from database.graph_store import graph_store
-from models.domain import ArchitecturalEdge, ArchitecturalNode, Component
+from models.domain import (
+    ArchitecturalEdge,
+    ArchitecturalNode,
+    Component,
+    DataFlow,
+    Layer,
+    Pattern,
+    Subsystem,
+    SystemMetadata,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +58,15 @@ def _init_langfuse() -> bool:
         return True
     if not settings.langfuse_enabled:
         return False
+    if not _is_langfuse_host_reachable(settings.langfuse_base_url):
+        _warn_langfuse_once(
+            "init",
+            (
+                "configured Langfuse host is unreachable "
+                f"({settings.langfuse_base_url}); tracing disabled."
+            ),
+        )
+        return False
     try:
         from langfuse import Langfuse
         Langfuse(
@@ -64,6 +84,29 @@ def _init_langfuse() -> bool:
         return False
     except Exception as exc:
         _warn_langfuse_once("init", f"failed to initialize Langfuse client ({exc}).")
+        return False
+
+
+def _is_langfuse_host_reachable(base_url: str) -> bool:
+    """Check whether the configured Langfuse host is reachable.
+
+    This prevents repeated OTLP exporter connection errors when a local
+    Langfuse host is configured but not running.
+    """
+    try:
+        parsed = urlparse(base_url)
+        if not parsed.hostname:
+            return False
+        if parsed.port is not None:
+            port = parsed.port
+        elif parsed.scheme == "https":
+            port = 443
+        else:
+            port = 80
+
+        with socket.create_connection((parsed.hostname, port), timeout=0.5):
+            return True
+    except OSError:
         return False
 
 
@@ -136,6 +179,38 @@ class IndexAgentState(TypedDict):
 # ---------------------------------------------------------------------------
 # Explore Agent (Direct Anthropic SDK)
 # ---------------------------------------------------------------------------
+
+_CODE_FENCE_MAP = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".md": "markdown",
+    ".html": "html",
+    ".css": "css",
+    ".sql": "sql",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".hh": "cpp",
+    ".cxx": "cpp",
+    ".hxx": "cpp",
+    ".h": "cpp",
+}
+
+
+def _detect_code_fence_language(file_path: str) -> str:
+    """Detect the code fence language hint from a file extension."""
+    for ext, lang in _CODE_FENCE_MAP.items():
+        if file_path.endswith(ext):
+            return lang
+    return ""
+
 
 class ExploreAgent:
     """Reads specific code files and answers questions about them.
@@ -248,7 +323,9 @@ class ExploreAgent:
                 # Cap individual files at 8000 chars to stay within token limits
                 if len(content) > 8000:
                     content = content[:8000] + "\n... (truncated)"
-                sections.append(f"### {rel_path}\n```python\n{content}\n```\n")
+                # Auto-detect language from file extension
+                lang_hint = _detect_code_fence_language(rel_path)
+                sections.append(f"### {rel_path}\n```{lang_hint}\n{content}\n```\n")
             except Exception:
                 sections.append(f"### {rel_path}\n(could not read file)\n")
 
@@ -580,20 +657,23 @@ def _build_system_prompt() -> str:
     """Build the system prompt for the Index Agent."""
     return """You are an expert software architect analyzing a codebase to produce a high-level architectural view.
 
+This codebase may include Python, TypeScript, JavaScript, and C++ code. Pay attention to how frontend and backend communicate via REST API calls, WebSocket events, and shared data contracts (Pydantic models ↔ TypeScript interfaces). For C++ components, pay attention to namespaces, class hierarchies, template patterns, and header/implementation file splits.
+
 Your goal is to identify the major architectural building blocks of this system and how they relate to each other. Think in terms of:
 - Services and subsystems (e.g., "Authentication Service", "Payment Processing")
 - Architectural layers (e.g., "API Layer", "Business Logic", "Data Access")
 - Module groups that form cohesive units
+- Frontend/backend boundaries and cross-language communication patterns
 
-You have access to the `explore_code` tool to read actual source code when you need more detail about specific files or directories.
+You have access to the `explore_code` tool to read actual source code when you need more detail about specific files or directories. This works for Python, TypeScript, JavaScript, JSX/TSX, and C++ files.
 
 Strategy:
-1. Review the structural summary to get an overview
+1. Review the structural summary to get an overview (note the language breakdown and cross-language relationships)
 2. Use explore_code to read key files that seem important or unclear
 3. Build your understanding of the architecture iteratively
 4. When you have a clear picture, stop exploring and say "ARCHITECTURE COMPLETE"
 
-Do NOT try to represent every single file as its own node. Group related code into meaningful architectural concepts that a developer would recognize. Aim for 4-12 architectural nodes for a typical project."""
+Do NOT try to represent every single file as its own node. Group related code into meaningful architectural concepts that a developer would recognize. Architectural nodes CAN span languages (e.g., "Project Indexing" might include both a Python backend service and the React UI that displays indexing progress). Aim for 4-12 architectural nodes for a typical project."""
 
 
 def _build_analysis_prompt(state: IndexAgentState) -> str:
@@ -642,9 +722,11 @@ Output ONLY valid JSON in this exact format (no markdown code blocks, no preambl
 
 Rules:
 - Each node should group related components into a meaningful architectural concept
+- Nodes CAN span languages (e.g., a "Project Indexing" node can include both Python services and React components)
 - component_names should reference actual module/class names from the structural summary
 - Every component should belong to exactly one node
 - Edges should represent real architectural dependencies, not just import statements
+- Include cross-language relationships (API calls, WebSocket events, type contracts) as edges where relevant
 - Aim for 4-12 nodes depending on project complexity
 - Node names should be clear and descriptive (e.g., "API Layer" not "api")"""
 
@@ -793,6 +875,8 @@ def _resolve_component_names(project_id: str, names: list[str]) -> list[str]:
 async def _build_structural_summary(project_id: str) -> str:
     """Build a concise structural summary of the indexed codebase.
 
+    Groups components by language and includes cross-language relationships.
+
     Args:
         project_id: Project ID
 
@@ -802,64 +886,205 @@ async def _build_structural_summary(project_id: str) -> str:
     components = await graph_store.get_all_components(project_id)
     relationships = await graph_store.get_all_relationships(project_id)
 
-    # Group components by type
+    # Group components by language, then by type
+    by_language: dict[str, list[Component]] = {}
+    for comp in components:
+        lang = comp.language or "unknown"
+        by_language.setdefault(lang, []).append(comp)
+
     modules = [c for c in components if c.type == "module"]
     classes = [c for c in components if c.type == "class"]
+    structs = [c for c in components if c.type == "struct"]
     functions = [c for c in components if c.type == "function"]
+    namespaces = [c for c in components if c.type == "namespace"]
+    react_components = [c for c in components if c.type == "component"]
+    hooks = [c for c in components if c.type == "hook"]
+    interfaces = [c for c in components if c.type == "interface"]
+    type_aliases = [c for c in components if c.type == "type_alias"]
+    enums = [c for c in components if c.type == "enum"]
 
-    # Build module tree with their classes/functions
+    # Build module tree with their children
     module_children: dict[str, list[Component]] = {}
     for comp in components:
-        if comp.type in ("class", "function", "method"):
-            # Find parent module from hierarchical ID
+        if comp.type in ("class", "struct", "function", "method", "component", "hook", "interface", "type_alias", "enum", "namespace"):
             parts = comp.id.split("::")
             if len(parts) >= 2:
-                # Module ID is everything up to the class/function name
                 module_id = "::".join(parts[:2])
                 if module_id not in module_children:
                     module_children[module_id] = []
                 module_children[module_id].append(comp)
 
-    # Format import relationships
+    # Relationship summaries
     imports = [r for r in relationships if r.type == "imports"]
+    calls = [r for r in relationships if r.type == "calls"]
+    inherits = [r for r in relationships if r.type == "inherits"]
+    api_calls = [r for r in relationships if r.type == "api_call"]
+    ws_events = [r for r in relationships if r.type == "ws_event"]
+    type_contracts = [r for r in relationships if r.type == "type_contract"]
 
     lines = []
-    lines.append(f"Total: {len(modules)} modules, {len(classes)} classes, {len(functions)} functions")
-    lines.append(f"Import relationships: {len(imports)}")
-    lines.append("")
-    lines.append("## Modules and their contents:")
+
+    # Language breakdown
+    lang_counts = {lang: len(comps) for lang, comps in by_language.items()}
+    lines.append(f"## Language breakdown: {', '.join(f'{lang}: {count} components' for lang, count in sorted(lang_counts.items()))}")
     lines.append("")
 
-    for module in sorted(modules, key=lambda m: m.file_path):
-        children = module_children.get(module.id, [])
-        child_summary = []
-        for child in children:
-            if child.type == "class":
-                methods = child.metadata.get("methods", [])
-                bases = child.metadata.get("bases", [])
-                base_str = f" (extends {', '.join(bases)})" if bases else ""
-                method_str = f" [{len(methods)} methods]" if methods else ""
-                child_summary.append(f"    class {child.name}{base_str}{method_str}")
-            elif child.type == "function":
-                child_summary.append(f"    def {child.name}()")
+    # Component type counts
+    counts = []
+    counts.append(f"{len(modules)} modules")
+    counts.append(f"{len(classes)} classes")
+    if structs:
+        counts.append(f"{len(structs)} structs")
+    counts.append(f"{len(functions)} functions")
+    if namespaces:
+        counts.append(f"{len(namespaces)} namespaces")
+    if react_components:
+        counts.append(f"{len(react_components)} React components")
+    if hooks:
+        counts.append(f"{len(hooks)} hooks")
+    if interfaces:
+        counts.append(f"{len(interfaces)} interfaces")
+    if type_aliases:
+        counts.append(f"{len(type_aliases)} type aliases")
+    if enums:
+        counts.append(f"{len(enums)} enums")
+    lines.append(f"Total: {', '.join(counts)}")
 
-        lines.append(f"  {module.file_path} ({module.name})")
-        for cs in child_summary:
-            lines.append(cs)
-
+    # Relationship counts
+    rel_counts = [f"{len(imports)} imports"]
+    if calls:
+        rel_counts.append(f"{len(calls)} call edges")
+    if inherits:
+        rel_counts.append(f"{len(inherits)} inheritance edges")
+    if api_calls:
+        rel_counts.append(f"{len(api_calls)} API call links")
+    if ws_events:
+        rel_counts.append(f"{len(ws_events)} WebSocket event links")
+    if type_contracts:
+        rel_counts.append(f"{len(type_contracts)} type contracts")
+    lines.append(f"Relationships: {', '.join(rel_counts)}")
     lines.append("")
+
+    # Group modules by language for clearer presentation
+    for lang in sorted(by_language.keys()):
+        lang_modules = [m for m in modules if (m.language or "unknown") == lang]
+        if not lang_modules:
+            continue
+
+        lines.append(f"## {lang.title()} modules and their contents:")
+        lines.append("")
+
+        for module in sorted(lang_modules, key=lambda m: m.file_path):
+            children = module_children.get(module.id, [])
+            child_summary = []
+            for child in children:
+                if child.type == "class":
+                    methods = child.metadata.get("methods", [])
+                    bases = child.metadata.get("bases", [])
+                    base_str = f" (extends {', '.join(str(b) for b in bases)})" if bases else ""
+                    method_str = f" [{len(methods)} methods]" if methods else ""
+                    template_str = " <template>" if child.metadata.get("is_template") else ""
+                    child_summary.append(f"    class {child.name}{base_str}{method_str}{template_str}")
+                elif child.type == "struct":
+                    methods = child.metadata.get("methods", [])
+                    bases = child.metadata.get("bases", [])
+                    base_str = f" (extends {', '.join(str(b) for b in bases)})" if bases else ""
+                    method_str = f" [{len(methods)} methods]" if methods else ""
+                    template_str = " <template>" if child.metadata.get("is_template") else ""
+                    child_summary.append(f"    struct {child.name}{base_str}{method_str}{template_str}")
+                elif child.type == "namespace":
+                    child_summary.append(f"    namespace {child.name}")
+                elif child.type == "function":
+                    async_str = "async " if child.metadata.get("is_async") else ""
+                    child_summary.append(f"    {async_str}def {child.name}()")
+                elif child.type == "component":
+                    hooks_used = child.metadata.get("hooks_used", [])
+                    hook_str = f" [hooks: {', '.join(hooks_used)}]" if hooks_used else ""
+                    child_summary.append(f"    <Component> {child.name}{hook_str}")
+                elif child.type == "hook":
+                    child_summary.append(f"    hook {child.name}()")
+                elif child.type == "interface":
+                    fields = child.metadata.get("fields", [])
+                    child_summary.append(f"    interface {child.name} [{len(fields)} fields]")
+                elif child.type == "type_alias":
+                    child_summary.append(f"    type {child.name}")
+                elif child.type == "enum":
+                    members = child.metadata.get("members", [])
+                    child_summary.append(f"    enum {child.name} [{len(members)} members]")
+
+            lines.append(f"  {module.file_path} ({module.name})")
+            for cs in child_summary:
+                lines.append(cs)
+
+        lines.append("")
+
+    # Cross-language relationships
+    comp_lookup = {c.id: c for c in components}
+
+    if api_calls:
+        lines.append("## Cross-language: API call links (frontend → backend):")
+        lines.append("")
+        for rel in api_calls:
+            source = comp_lookup.get(rel.source_id)
+            target = comp_lookup.get(rel.target_id)
+            if source and target:
+                url = rel.metadata.get("url", "?")
+                lines.append(f"  {source.name} → {target.name} ({url})")
+        lines.append("")
+
+    if ws_events:
+        lines.append("## Cross-language: WebSocket event links (backend → frontend):")
+        lines.append("")
+        for rel in ws_events:
+            source = comp_lookup.get(rel.source_id)
+            target = comp_lookup.get(rel.target_id)
+            if source and target:
+                event = rel.metadata.get("event_type", "?")
+                lines.append(f"  {source.name} → {target.name} (event: {event})")
+        lines.append("")
+
+    if type_contracts:
+        lines.append("## Cross-language: Type contracts (Python model ↔ TS interface):")
+        lines.append("")
+        for rel in type_contracts:
+            source = comp_lookup.get(rel.source_id)
+            target = comp_lookup.get(rel.target_id)
+            if source and target:
+                lines.append(f"  {source.name} ↔ {target.name}")
+        lines.append("")
+
+    # Import graph
     lines.append("## Import graph:")
     lines.append("")
-
-    # Build import lookup
-    comp_lookup = {c.id: c for c in components}
     for imp in imports:
         source = comp_lookup.get(imp.source_id)
         target = comp_lookup.get(imp.target_id)
         if source and target:
             lines.append(f"  {source.name} -> {target.name}")
-
     lines.append("")
+
+    # Call graph
+    if calls:
+        lines.append("## Call graph:")
+        lines.append("")
+        for rel in calls:
+            source = comp_lookup.get(rel.source_id)
+            target = comp_lookup.get(rel.target_id)
+            if source and target:
+                lines.append(f"  {source.name} -> {target.name}")
+        lines.append("")
+
+    # Inheritance
+    if inherits:
+        lines.append("## Inheritance:")
+        lines.append("")
+        for rel in inherits:
+            source = comp_lookup.get(rel.source_id)
+            target = comp_lookup.get(rel.target_id)
+            if source and target:
+                lines.append(f"  {source.name} extends {target.name}")
+        lines.append("")
+
     lines.append("## File listing (for explore_code tool):")
     lines.append("")
     for module in sorted(modules, key=lambda m: m.file_path):
@@ -1025,8 +1250,99 @@ class IndexAgent:
 
         await graph_store.store_architectural_nodes(project_id, arch_nodes)
         await graph_store.store_architectural_edges(project_id, arch_edges)
+        await graph_store.store_system_metadata(
+            project_id,
+            self._build_system_metadata(project_id, arch_nodes, arch_edges),
+        )
 
         return arch_nodes, arch_edges
+
+    def _build_system_metadata(
+        self,
+        project_id: str,
+        arch_nodes: list[ArchitecturalNode],
+        arch_edges: list[ArchitecturalEdge],
+    ) -> SystemMetadata:
+        """Build SystemMetadata from architectural nodes/edges.
+
+        The legacy side panel still reads `system_metadata`, so we synthesize it
+        from Index Agent outputs to keep UI metadata populated.
+        """
+        subsystems: list[Subsystem] = []
+        layers: list[Layer] = []
+        patterns_by_name: dict[str, Pattern] = {}
+        concerns: list[str] = []
+        data_flows: list[DataFlow] = []
+        node_by_id = {node.id: node for node in arch_nodes}
+        next_layer_level = 0
+
+        for node in arch_nodes:
+            metadata = node.metadata or {}
+            if node.node_type in {"subsystem", "service", "module_group"}:
+                subsystems.append(
+                    Subsystem(
+                        name=node.name,
+                        responsibility=node.description,
+                        components=node.component_ids,
+                    )
+                )
+
+            if node.node_type == "layer":
+                raw_level = metadata.get("level")
+                level = raw_level if isinstance(raw_level, int) else next_layer_level
+                next_layer_level += 1
+                layers.append(
+                    Layer(
+                        name=node.name,
+                        level=level,
+                        components=node.component_ids,
+                    )
+                )
+
+            for concern in metadata.get("concerns", []):
+                concern_text = str(concern).strip()
+                if concern_text:
+                    concerns.append(concern_text)
+
+            for pattern_name in metadata.get("patterns", []):
+                key = str(pattern_name).strip()
+                if not key:
+                    continue
+                if key not in patterns_by_name:
+                    patterns_by_name[key] = Pattern(
+                        name=key,
+                        description=f"Observed in {node.name}",
+                        components=[node.name],
+                    )
+                elif node.name not in patterns_by_name[key].components:
+                    patterns_by_name[key].components.append(node.name)
+
+        for edge in arch_edges:
+            source = node_by_id.get(edge.source_node_id)
+            target = node_by_id.get(edge.target_node_id)
+            if not source or not target:
+                continue
+            data_flows.append(
+                DataFlow(
+                    from_subsystem=source.name,
+                    to_subsystem=target.name,
+                    description=edge.description,
+                    data_type=edge.label,
+                )
+            )
+
+        deduped_concerns = list(dict.fromkeys(concerns))
+        ordered_layers = sorted(layers, key=lambda layer: layer.level)
+
+        return SystemMetadata(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            subsystems=subsystems,
+            layers=ordered_layers,
+            data_flows=data_flows,
+            patterns=list(patterns_by_name.values()),
+            concerns=deduped_concerns,
+        )
 
     async def _skip_analysis(self, project_id: str, reason: str) -> None:
         """Send skip notification via WebSocket."""

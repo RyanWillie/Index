@@ -7,10 +7,51 @@ import type {
   ArchitectureGraph,
   ArchitecturalNode,
   AgentActivityEntry,
+  ChatMessage,
+  ChatMessageMetadata,
 } from '../types'
 import { apiClient } from '../services/api'
 
 type ViewMode = 'architecture' | 'components'
+
+function upsertChatMessage(
+  messages: ChatMessage[],
+  incoming: ChatMessage
+): ChatMessage[] {
+  const index = messages.findIndex((message) => message.id === incoming.id)
+  if (index === -1) {
+    return [...messages, incoming]
+  }
+
+  const next = [...messages]
+  next[index] = {
+    ...next[index],
+    ...incoming,
+    metadata: {
+      ...next[index].metadata,
+      ...incoming.metadata,
+    },
+  }
+  return next
+}
+
+function patchChatMessage(
+  messages: ChatMessage[],
+  messageId: string,
+  patch: Partial<ChatMessage>
+): ChatMessage[] {
+  return messages.map((message) => {
+    if (message.id !== messageId) return message
+    return {
+      ...message,
+      ...patch,
+      metadata: {
+        ...message.metadata,
+        ...(patch.metadata || {}),
+      },
+    }
+  })
+}
 
 interface ProjectState {
   currentProject: Project | null
@@ -32,12 +73,33 @@ interface ProjectState {
   agentActivityLog: AgentActivityEntry[]
   showActivityLog: boolean
 
+  // Chat state
+  chatMessages: ChatMessage[]
+  chatEnabled: boolean
+  chatDisabledReason: string | null
+  isChatStreaming: boolean
+  activeChatRequestId: string | null
+  activeAssistantMessageId: string | null
+  chatError: string | null
+
   // Actions
   indexProject: (path: string, name?: string) => Promise<void>
   loadProject: (projectId: string) => Promise<void>
   loadGraph: (filters?: { component_type?: string; subsystem?: string; layer?: string }) => Promise<void>
   loadSystemMetadata: () => Promise<void>
   loadArchitecture: () => Promise<void>
+  loadChatHistory: () => Promise<void>
+  sendChatMessage: (message: string) => Promise<void>
+  cancelChatResponse: () => void
+  updateChatMessageMetadata: (
+    messageId: string,
+    metadata: ChatMessageMetadata
+  ) => Promise<void>
+  createProposalForMessage: (messageId: string) => Promise<void>
+  applyProposalForMessage: (messageId: string) => Promise<void>
+  rejectProposalForMessage: (messageId: string) => Promise<void>
+  generateSpecForMessage: (messageId: string) => Promise<void>
+  clearChatError: () => void
   expandArchNode: (nodeId: string) => Promise<void>
   collapseToArchView: () => void
   setViewMode: (mode: ViewMode) => void
@@ -49,210 +111,563 @@ interface ProjectState {
   reset: () => void
 }
 
-export const useProjectStore = create<ProjectState>((set, get) => ({
-  currentProject: null,
-  graphData: null,
-  systemMetadata: null,
-  selectedComponent: null,
-  indexingProgress: 0,
-  indexingPhase: '',
-  indexingMessage: '',
-  isIndexing: false,
-  architectureGraph: null,
-  viewMode: 'architecture' as ViewMode,
-  expandedNodeId: null,
-  selectedArchNode: null,
-  agentActivityLog: [],
-  showActivityLog: false,
+export const useProjectStore = create<ProjectState>((set, get) => {
+  const connectProjectWebSocket = (projectId: string) => {
+    apiClient.connectWebSocket(projectId, {
+      onProgress: (data) => {
+        set({
+          indexingProgress: data.progress * 100,
+          indexingPhase: data.phase,
+          indexingMessage: data.message,
+        })
+      },
+      onComplete: async () => {
+        set({
+          indexingProgress: 100,
+          isIndexing: false,
+          indexingMessage: 'Indexing complete!',
+        })
 
-  indexProject: async (path: string, name?: string) => {
-    try {
-      set({ isIndexing: true, indexingProgress: 0, agentActivityLog: [], showActivityLog: true })
-
-      // Start indexing
-      const project = await apiClient.indexProject(path, name)
-      set({ currentProject: project })
-
-      // Connect to WebSocket for progress updates
-      console.log('Connecting to WebSocket for project:', project.id)
-      apiClient.connectWebSocket(project.id, {
-        onProgress: (data) => {
-          console.log('Progress update:', data)
-          set({
-            indexingProgress: data.progress * 100,
-            indexingPhase: data.phase,
-            indexingMessage: data.message,
-          })
-        },
-        onComplete: async (data) => {
-          console.log('Indexing complete:', data)
-          set({
-            indexingProgress: 100,
-            isIndexing: false,
-            indexingMessage: 'Indexing complete!',
-          })
-
-          // Load graph, architecture, and metadata
+        try {
           await get().loadGraph()
           await get().loadArchitecture()
           await get().loadSystemMetadata()
+          await get().loadChatHistory()
+          const project = get().currentProject
+          if (project) {
+            const updatedProject = await apiClient.getProject(project.id)
+            set({ currentProject: updatedProject })
+          }
+        } catch (error) {
+          console.error('Failed to refresh state after indexing:', error)
+        }
+      },
+      onError: (data) => {
+        set({
+          isIndexing: false,
+          indexingMessage: `Error: ${data.error}`,
+        })
+      },
+      onActivity: (data) => {
+        get().addAgentActivity(data)
+      },
+      onChatStreamStarted: (data) => {
+        set({
+          isChatStreaming: true,
+          activeChatRequestId: data.request_id,
+          activeAssistantMessageId: data.assistant_message_id,
+          chatError: null,
+        })
+      },
+      onChatStreamChunk: (data) => {
+        set((state) => ({
+          chatMessages: patchChatMessage(
+            state.chatMessages,
+            data.assistant_message_id,
+            {
+              content: data.content,
+              metadata: {
+                status: 'streaming',
+                request_id: data.request_id,
+              },
+            }
+          ),
+        }))
+      },
+      onChatStreamCompleted: async (data) => {
+        set((state) => ({
+          chatMessages: patchChatMessage(
+            state.chatMessages,
+            data.assistant_message_id,
+            {
+              content: data.content,
+              metadata: {
+                status: 'completed',
+                request_id: data.request_id,
+                proposal: data.proposal || undefined,
+                usage: data.usage || undefined,
+              },
+            }
+          ),
+          isChatStreaming: false,
+          activeChatRequestId: null,
+          activeAssistantMessageId: null,
+        }))
 
-          // Update project status
-          const updatedProject = await apiClient.getProject(project.id)
-          set({ currentProject: updatedProject })
+        if (data.proposal) {
+          try {
+            await get().createProposalForMessage(data.assistant_message_id)
+          } catch (error) {
+            console.error('Failed to auto-create proposal:', error)
+          }
+        }
+      },
+      onChatStreamCanceled: (data) => {
+        set((state) => ({
+          chatMessages: patchChatMessage(
+            state.chatMessages,
+            data.assistant_message_id,
+            {
+              content: data.content,
+              metadata: {
+                status: 'canceled',
+                request_id: data.request_id,
+              },
+            }
+          ),
+          isChatStreaming: false,
+          activeChatRequestId: null,
+          activeAssistantMessageId: null,
+        }))
+      },
+      onChatStreamError: (data) => {
+        set((state) => ({
+          chatMessages: patchChatMessage(
+            state.chatMessages,
+            data.assistant_message_id,
+            {
+              metadata: {
+                status: 'error',
+                request_id: data.request_id,
+                error: data.error,
+              },
+            }
+          ),
+          isChatStreaming: false,
+          activeChatRequestId: null,
+          activeAssistantMessageId: null,
+          chatError: data.error,
+        }))
+      },
+      onProposalApplied: async () => {
+        await get().loadGraph()
+        await get().loadArchitecture()
+        await get().loadSystemMetadata()
+      },
+    })
+  }
 
-          apiClient.disconnectWebSocket()
-        },
-        onError: (data) => {
-          console.error('Indexing error:', data)
+  return {
+    currentProject: null,
+    graphData: null,
+    systemMetadata: null,
+    selectedComponent: null,
+    indexingProgress: 0,
+    indexingPhase: '',
+    indexingMessage: '',
+    isIndexing: false,
+    architectureGraph: null,
+    viewMode: 'architecture' as ViewMode,
+    expandedNodeId: null,
+    selectedArchNode: null,
+    agentActivityLog: [],
+    showActivityLog: false,
+    chatMessages: [],
+    chatEnabled: false,
+    chatDisabledReason: 'Index a project to start chatting.',
+    isChatStreaming: false,
+    activeChatRequestId: null,
+    activeAssistantMessageId: null,
+    chatError: null,
+
+    indexProject: async (path: string, name?: string) => {
+      try {
+        set({
+          isIndexing: true,
+          indexingProgress: 0,
+          agentActivityLog: [],
+          showActivityLog: true,
+          chatMessages: [],
+          chatEnabled: false,
+          chatDisabledReason: 'Chat is available after indexing completes.',
+          chatError: null,
+        })
+
+        const { project, message } = await apiClient.indexProject(path, name)
+        set({ currentProject: project })
+
+        connectProjectWebSocket(project.id)
+
+        if (project.status === 'indexed') {
           set({
             isIndexing: false,
-            indexingMessage: `Error: ${data.error}`,
+            indexingProgress: 100,
+            indexingMessage: message || 'Project already indexed.',
           })
-          apiClient.disconnectWebSocket()
-        },
-        onActivity: (data) => {
-          get().addAgentActivity(data)
-        },
+          await get().loadGraph()
+          await get().loadArchitecture()
+          await get().loadSystemMetadata()
+          await get().loadChatHistory()
+          return
+        }
+
+        if (message) {
+          set({ indexingMessage: message })
+        }
+      } catch (error) {
+        console.error('Failed to index project:', error)
+        set({ isIndexing: false })
+        throw error
+      }
+    },
+
+    loadProject: async (projectId: string) => {
+      try {
+        const project = await apiClient.getProject(projectId)
+        set({ currentProject: project, chatError: null })
+
+        connectProjectWebSocket(project.id)
+        await get().loadGraph()
+        await get().loadArchitecture()
+        await get().loadSystemMetadata()
+        await get().loadChatHistory()
+      } catch (error) {
+        console.error('Failed to load project:', error)
+        throw error
+      }
+    },
+
+    loadGraph: async (filters) => {
+      const project = get().currentProject
+      if (!project) return
+
+      try {
+        const graphData = await apiClient.getGraph(project.id, filters)
+        set({ graphData })
+      } catch (error) {
+        console.error('Failed to load graph:', error)
+        throw error
+      }
+    },
+
+    loadSystemMetadata: async () => {
+      const project = get().currentProject
+      if (!project) return
+
+      try {
+        const metadata = await apiClient.getSystemMetadata(project.id)
+        set({ systemMetadata: metadata })
+      } catch (error) {
+        console.error('Failed to load system metadata:', error)
+      }
+    },
+
+    loadArchitecture: async () => {
+      const project = get().currentProject
+      if (!project) return
+
+      try {
+        const archGraph = await apiClient.getArchitecture(project.id)
+        set({
+          architectureGraph: archGraph,
+          viewMode: archGraph.nodes.length > 0 ? 'architecture' : 'components',
+        })
+      } catch (error) {
+        console.error('Failed to load architecture:', error)
+        set({ viewMode: 'components' })
+      }
+    },
+
+    loadChatHistory: async () => {
+      const project = get().currentProject
+      if (!project) return
+
+      try {
+        const payload = await apiClient.getChatHistory(project.id)
+        set({
+          chatMessages: payload.messages,
+          chatEnabled: payload.chat_enabled,
+          chatDisabledReason: payload.disabled_reason,
+        })
+      } catch (error) {
+        console.error('Failed to load chat history:', error)
+        set({
+          chatEnabled: false,
+          chatDisabledReason: String(error),
+        })
+      }
+    },
+
+    sendChatMessage: async (message: string) => {
+      const text = message.trim()
+      if (!text) return
+
+      const state = get()
+      const project = state.currentProject
+      if (!project) {
+        set({ chatError: 'No project selected.' })
+        return
+      }
+      if (!state.chatEnabled) {
+        set({ chatError: state.chatDisabledReason || 'Chat is currently unavailable.' })
+        return
+      }
+      if (state.isChatStreaming) {
+        set({ chatError: 'Wait for the current response to finish or stop it.' })
+        return
+      }
+
+      const history = state.chatMessages
+        .filter((entry) => entry.role === 'user' || entry.role === 'assistant')
+        .map((entry) => ({
+          role: entry.role as 'user' | 'assistant',
+          content: entry.content,
+        }))
+
+      const context: Record<string, any> = {}
+      if (state.selectedComponent) {
+        context.selected_component = {
+          id: state.selectedComponent.id,
+          name: state.selectedComponent.name,
+          type: state.selectedComponent.type,
+          file_path: state.selectedComponent.file_path,
+          subsystem: state.selectedComponent.subsystem,
+          layer: state.selectedComponent.layer,
+        }
+      }
+      if (state.selectedArchNode) {
+        context.selected_arch_node = {
+          id: state.selectedArchNode.id,
+          name: state.selectedArchNode.name,
+          node_type: state.selectedArchNode.node_type,
+          description: state.selectedArchNode.description,
+        }
+      }
+
+      try {
+        set({ chatError: null })
+
+        const streamInfo = await apiClient.startChatStream({
+          project_id: project.id,
+          message: text,
+          history,
+          context: Object.keys(context).length ? context : null,
+        })
+
+        const now = new Date().toISOString()
+        const userMessage: ChatMessage = {
+          id: streamInfo.user_message_id,
+          project_id: project.id,
+          role: 'user',
+          content: text,
+          metadata: { request_id: streamInfo.request_id },
+          created_at: now,
+        }
+        const assistantPlaceholder: ChatMessage = {
+          id: streamInfo.assistant_message_id,
+          project_id: project.id,
+          role: 'assistant',
+          content: '',
+          metadata: {
+            status: 'streaming',
+            request_id: streamInfo.request_id,
+          },
+          created_at: now,
+        }
+
+        set((current) => ({
+          chatMessages: upsertChatMessage(
+            upsertChatMessage(current.chatMessages, userMessage),
+            assistantPlaceholder
+          ),
+          isChatStreaming: true,
+          activeChatRequestId: streamInfo.request_id,
+          activeAssistantMessageId: streamInfo.assistant_message_id,
+        }))
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+        throw error
+      }
+    },
+
+    cancelChatResponse: () => {
+      const requestId = get().activeChatRequestId
+      if (!requestId) return
+      apiClient.sendWebSocketMessage({
+        type: 'chat_cancel',
+        data: { request_id: requestId },
       })
-    } catch (error) {
-      console.error('Failed to index project:', error)
-      set({ isIndexing: false })
-      throw error
-    }
-  },
+    },
 
-  loadProject: async (projectId: string) => {
-    try {
-      const project = await apiClient.getProject(projectId)
-      set({ currentProject: project })
+    updateChatMessageMetadata: async (messageId, metadata) => {
+      try {
+        const updated = await apiClient.updateChatMessageMetadata(messageId, metadata)
+        set((state) => ({
+          chatMessages: upsertChatMessage(state.chatMessages, updated),
+        }))
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+        throw error
+      }
+    },
 
-      // Load graph, architecture, and metadata
-      await get().loadGraph()
-      await get().loadArchitecture()
-      await get().loadSystemMetadata()
-    } catch (error) {
-      console.error('Failed to load project:', error)
-      throw error
-    }
-  },
+    createProposalForMessage: async (messageId: string) => {
+      const state = get()
+      const project = state.currentProject
+      const message = state.chatMessages.find((entry) => entry.id === messageId)
+      const proposal = message?.metadata?.proposal
+      if (!project || !message || !proposal) {
+        return
+      }
 
-  loadGraph: async (filters) => {
-    const project = get().currentProject
-    if (!project) return
+      try {
+        const result = await apiClient.createProposal(project.id, proposal)
+        await get().updateChatMessageMetadata(messageId, {
+          proposal_id: result.proposal.id,
+          proposal_status: result.proposal.status,
+          validation: result.validation,
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+      }
+    },
 
-    try {
-      const graphData = await apiClient.getGraph(project.id, filters)
-      set({ graphData })
-    } catch (error) {
-      console.error('Failed to load graph:', error)
-      throw error
-    }
-  },
+    applyProposalForMessage: async (messageId: string) => {
+      const state = get()
+      const proposalId = state.chatMessages.find(
+        (message) => message.id === messageId
+      )?.metadata?.proposal_id
+      if (!proposalId) return
 
-  loadSystemMetadata: async () => {
-    const project = get().currentProject
-    if (!project) return
+      try {
+        await apiClient.applyProposal(proposalId)
+        await get().updateChatMessageMetadata(messageId, {
+          proposal_status: 'applied',
+        })
+        await get().loadGraph()
+        await get().loadArchitecture()
+        await get().loadSystemMetadata()
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+      }
+    },
 
-    try {
-      const metadata = await apiClient.getSystemMetadata(project.id)
-      set({ systemMetadata: metadata })
-    } catch (error) {
-      console.error('Failed to load system metadata:', error)
-      // Don't throw - metadata is optional
-    }
-  },
+    rejectProposalForMessage: async (messageId: string) => {
+      const proposalId = get().chatMessages.find(
+        (message) => message.id === messageId
+      )?.metadata?.proposal_id
+      if (!proposalId) return
 
-  loadArchitecture: async () => {
-    const project = get().currentProject
-    if (!project) return
+      try {
+        await apiClient.rejectProposal(proposalId)
+        await get().updateChatMessageMetadata(messageId, {
+          proposal_status: 'rejected',
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+      }
+    },
 
-    try {
-      const archGraph = await apiClient.getArchitecture(project.id)
+    generateSpecForMessage: async (messageId: string) => {
+      const state = get()
+      const project = state.currentProject
+      const proposalId = state.chatMessages.find(
+        (message) => message.id === messageId
+      )?.metadata?.proposal_id
+      if (!project || !proposalId) return
+
+      try {
+        const result = await apiClient.generateSpec(project.id, proposalId)
+        await get().updateChatMessageMetadata(messageId, {
+          spec_id: result.spec.id,
+          spec_title: result.spec.title,
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ chatError: msg })
+      }
+    },
+
+    clearChatError: () => {
+      set({ chatError: null })
+    },
+
+    expandArchNode: async (nodeId: string) => {
+      const project = get().currentProject
+      if (!project) return
+
+      try {
+        const data = await apiClient.getArchNodeComponents(project.id, nodeId)
+        set({
+          graphData: data,
+          expandedNodeId: nodeId,
+          selectedArchNode: null,
+          selectedComponent: null,
+        })
+      } catch (error) {
+        console.error('Failed to expand architectural node:', error)
+      }
+    },
+
+    collapseToArchView: () => {
       set({
-        architectureGraph: archGraph,
-        // Default to architecture view if we have nodes
-        viewMode: archGraph.nodes.length > 0 ? 'architecture' : 'components',
-      })
-    } catch (error) {
-      console.error('Failed to load architecture:', error)
-      // Non-fatal: fall back to components view
-      set({ viewMode: 'components' })
-    }
-  },
-
-  expandArchNode: async (nodeId: string) => {
-    const project = get().currentProject
-    if (!project) return
-
-    try {
-      const data = await apiClient.getArchNodeComponents(project.id, nodeId)
-      set({
-        graphData: data,
-        expandedNodeId: nodeId,
-        selectedArchNode: null,
+        expandedNodeId: null,
         selectedComponent: null,
+        viewMode: 'architecture',
       })
-    } catch (error) {
-      console.error('Failed to expand architectural node:', error)
-    }
-  },
+    },
 
-  collapseToArchView: () => {
-    set({
-      expandedNodeId: null,
-      selectedComponent: null,
-      viewMode: 'architecture',
-    })
-  },
+    setViewMode: (mode: ViewMode) => {
+      set({
+        viewMode: mode,
+        selectedComponent: null,
+        selectedArchNode: null,
+        expandedNodeId: null,
+      })
+    },
 
-  setViewMode: (mode: ViewMode) => {
-    set({
-      viewMode: mode,
-      selectedComponent: null,
-      selectedArchNode: null,
-      expandedNodeId: null,
-    })
-  },
+    selectComponent: (component) => {
+      set({ selectedComponent: component, selectedArchNode: null })
+    },
 
-  selectComponent: (component) => {
-    set({ selectedComponent: component, selectedArchNode: null })
-  },
+    selectArchNode: (node) => {
+      set({ selectedArchNode: node, selectedComponent: null })
+    },
 
-  selectArchNode: (node) => {
-    set({ selectedArchNode: node, selectedComponent: null })
-  },
+    addAgentActivity: (entry) => {
+      set((state) => ({
+        agentActivityLog: [...state.agentActivityLog, entry],
+      }))
+    },
 
-  addAgentActivity: (entry) => {
-    set((state) => ({
-      agentActivityLog: [...state.agentActivityLog, entry],
-    }))
-  },
+    toggleActivityLog: () => {
+      set((state) => ({ showActivityLog: !state.showActivityLog }))
+    },
 
-  toggleActivityLog: () => {
-    set((state) => ({ showActivityLog: !state.showActivityLog }))
-  },
+    setIndexingProgress: (progress, phase, message) => {
+      set({ indexingProgress: progress, indexingPhase: phase, indexingMessage: message })
+    },
 
-  setIndexingProgress: (progress, phase, message) => {
-    set({ indexingProgress: progress, indexingPhase: phase, indexingMessage: message })
-  },
-
-  reset: () => {
-    set({
-      currentProject: null,
-      graphData: null,
-      systemMetadata: null,
-      selectedComponent: null,
-      indexingProgress: 0,
-      indexingPhase: '',
-      indexingMessage: '',
-      isIndexing: false,
-      architectureGraph: null,
-      viewMode: 'architecture' as ViewMode,
-      expandedNodeId: null,
-      selectedArchNode: null,
-      agentActivityLog: [],
-      showActivityLog: false,
-    })
-  },
-}))
+    reset: () => {
+      apiClient.disconnectWebSocket()
+      set({
+        currentProject: null,
+        graphData: null,
+        systemMetadata: null,
+        selectedComponent: null,
+        indexingProgress: 0,
+        indexingPhase: '',
+        indexingMessage: '',
+        isIndexing: false,
+        architectureGraph: null,
+        viewMode: 'architecture' as ViewMode,
+        expandedNodeId: null,
+        selectedArchNode: null,
+        agentActivityLog: [],
+        showActivityLog: false,
+        chatMessages: [],
+        chatEnabled: false,
+        chatDisabledReason: 'Index a project to start chatting.',
+        isChatStreaming: false,
+        activeChatRequestId: null,
+        activeAssistantMessageId: null,
+        chatError: null,
+      })
+    },
+  }
+})

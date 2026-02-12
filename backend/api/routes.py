@@ -1,11 +1,17 @@
 """REST API routes."""
-from typing import Optional
+import asyncio
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional
+
 from fastapi import APIRouter, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
 
 from models.requests import (
     IndexProjectRequest,
     ChatMessageRequest,
+    ChatStreamStartRequest,
+    UpdateChatMessageMetadataRequest,
     CreateProposalRequest,
     ApplyProposalRequest,
     GenerateSpecRequest,
@@ -18,6 +24,9 @@ from models.responses import (
     ComponentResponse,
     SystemMetadataResponse,
     ChatMessageResponse,
+    ChatHistoryResponse,
+    ChatStreamStartResponse,
+    ChatMessageMetadataResponse,
     ProposalResponse,
     SpecResponse,
     SpecListResponse,
@@ -28,8 +37,123 @@ from models.responses import (
 )
 from database.graph_store import graph_store
 from api.websocket import websocket_manager
+from config import settings
 
 router = APIRouter()
+
+
+def _ensure_chat_enabled(project_status: str) -> Optional[str]:
+    """Return disabled reason when chat should not be available."""
+    if not settings.anthropic_api_key:
+        return "Set ANTHROPIC_API_KEY in backend/.env to enable architecture chat."
+    if project_status != "indexed":
+        return "Chat is available after indexing completes."
+    return None
+
+
+async def _start_stream_task(
+    project_id: str,
+    request_id: str,
+    assistant_message_id: str,
+    message: str,
+    history: list[dict],
+    context: Optional[dict],
+) -> None:
+    """Run agent stream and mirror output to DB + websocket."""
+    from services.agent_service import agent_service
+    from services.chat_stream_manager import chat_stream_manager
+
+    assistant_content = ""
+
+    async def on_chunk(chunk: str) -> None:
+        nonlocal assistant_content
+        assistant_content += chunk
+        await graph_store.update_chat_message_content(assistant_message_id, assistant_content)
+        await websocket_manager.send_message(
+            project_id,
+            "chat_stream_chunk",
+            {
+                "request_id": request_id,
+                "assistant_message_id": assistant_message_id,
+                "chunk": chunk,
+                "content": assistant_content,
+            },
+        )
+
+    try:
+        result = await agent_service.stream_message(
+            project_id=project_id,
+            message=message,
+            history=history,
+            context=context,
+            on_chunk=on_chunk,
+        )
+
+        final_content = result["message"]
+        if final_content != assistant_content:
+            await graph_store.update_chat_message_content(assistant_message_id, final_content)
+            assistant_content = final_content
+
+        metadata_updates: Dict[str, Any] = {
+            "status": "completed",
+            "request_id": request_id,
+        }
+        if result.get("usage"):
+            metadata_updates["usage"] = result["usage"]
+        if result.get("proposal"):
+            metadata_updates["proposal"] = result["proposal"]
+        await graph_store.update_chat_message_metadata(assistant_message_id, metadata_updates)
+
+        await websocket_manager.send_message(
+            project_id,
+            "chat_stream_completed",
+            {
+                "request_id": request_id,
+                "assistant_message_id": assistant_message_id,
+                "content": assistant_content,
+                "proposal": result.get("proposal"),
+                "usage": result.get("usage"),
+            },
+        )
+    except asyncio.CancelledError:
+        await graph_store.update_chat_message_metadata(
+            assistant_message_id,
+            {
+                "status": "canceled",
+                "request_id": request_id,
+                "content_length": len(assistant_content),
+            },
+        )
+        await websocket_manager.send_message(
+            project_id,
+            "chat_stream_canceled",
+            {
+                "request_id": request_id,
+                "assistant_message_id": assistant_message_id,
+                "content": assistant_content,
+            },
+        )
+        raise
+    except Exception as exc:
+        await graph_store.update_chat_message_metadata(
+            assistant_message_id,
+            {
+                "status": "error",
+                "request_id": request_id,
+                "error": str(exc),
+            },
+        )
+        await websocket_manager.send_message(
+            project_id,
+            "chat_stream_error",
+            {
+                "request_id": request_id,
+                "assistant_message_id": assistant_message_id,
+                "error": str(exc),
+            },
+        )
+    finally:
+        await chat_stream_manager.unregister(request_id)
 
 
 # Health check
@@ -43,11 +167,27 @@ async def health_check():
 @router.websocket("/ws/{project_id}")
 async def websocket_endpoint(websocket: WebSocket, project_id: str):
     """WebSocket endpoint for real-time updates."""
+    from services.chat_stream_manager import chat_stream_manager
+
     await websocket_manager.connect(websocket, project_id)
     try:
         while True:
-            # Keep connection alive
-            await websocket.receive_text()
+            payload = await websocket.receive_text()
+
+            # Keep-alive ping or unknown payload
+            if not payload:
+                continue
+
+            try:
+                message = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+
+            message_type = message.get("type")
+            if message_type == "chat_cancel":
+                request_id = (message.get("data") or {}).get("request_id")
+                if request_id:
+                    await chat_stream_manager.cancel(str(request_id))
     except WebSocketDisconnect:
         websocket_manager.disconnect(websocket, project_id)
 
@@ -62,13 +202,27 @@ async def index_project(
         # Import here to avoid circular dependency
         from services.indexer import indexer_service
 
+        normalized_path = str(Path(request.path).expanduser().resolve())
+        existing_project = await graph_store.find_project_by_path(normalized_path)
+        if existing_project and existing_project.status == "indexed":
+            return IndexProjectResponse(
+                project=existing_project,
+                message="Project already indexed",
+            )
+
+        if existing_project and existing_project.status in {"indexing", "analyzing"}:
+            return IndexProjectResponse(
+                project=existing_project,
+                message="Project indexing already in progress",
+            )
+
         # Create project
-        name = request.name or request.path.split("/")[-1]
-        project = await graph_store.create_project(name, request.path)
+        name = request.name or Path(normalized_path).name
+        project = await graph_store.create_project(name, normalized_path)
 
         # Start indexing in background
         background_tasks.add_task(
-            indexer_service.index_project, project.id, request.path
+            indexer_service.index_project, project.id, normalized_path
         )
 
         return IndexProjectResponse(project=project, message="Indexing started")
@@ -178,28 +332,172 @@ async def get_component_relationships(component_id: str):
     return {"relationships": relationships}
 
 
-# Chat endpoint
+# Chat endpoints
+@router.get("/api/projects/{project_id}/chat-history", response_model=ChatHistoryResponse)
+async def get_chat_history(project_id: str):
+    """Get persisted chat history and whether chat is currently enabled."""
+    project = await graph_store.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    disabled_reason = _ensure_chat_enabled(project.status)
+    messages = await graph_store.list_chat_history(project_id)
+    return ChatHistoryResponse(
+        messages=messages,
+        chat_enabled=disabled_reason is None,
+        disabled_reason=disabled_reason,
+    )
+
+
+@router.post("/api/chat/stream/start", response_model=ChatStreamStartResponse)
+async def start_chat_stream(request: ChatStreamStartRequest):
+    """Start a streamed chat response over the project websocket."""
+    from services.chat_stream_manager import ActiveChatStream, chat_stream_manager
+
+    project = await graph_store.get_project(request.project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    disabled_reason = _ensure_chat_enabled(project.status)
+    if disabled_reason:
+        raise HTTPException(status_code=400, detail=disabled_reason)
+
+    request_id = str(uuid.uuid4())
+    user_message = await graph_store.create_chat_message(
+        project_id=request.project_id,
+        role="user",
+        content=request.message,
+        metadata={"request_id": request_id},
+    )
+    assistant_message = await graph_store.create_chat_message(
+        project_id=request.project_id,
+        role="assistant",
+        content="",
+        metadata={"status": "streaming", "request_id": request_id},
+    )
+
+    task = asyncio.create_task(
+        _start_stream_task(
+            project_id=request.project_id,
+            request_id=request_id,
+            assistant_message_id=assistant_message.id,
+            message=request.message,
+            history=request.history,
+            context=request.context,
+        )
+    )
+    await chat_stream_manager.register(
+        ActiveChatStream(
+            request_id=request_id,
+            project_id=request.project_id,
+            user_message_id=user_message.id,
+            assistant_message_id=assistant_message.id,
+            task=task,
+        )
+    )
+
+    await websocket_manager.send_message(
+        request.project_id,
+        "chat_stream_started",
+        {
+            "request_id": request_id,
+            "user_message_id": user_message.id,
+            "assistant_message_id": assistant_message.id,
+        },
+    )
+
+    return ChatStreamStartResponse(
+        request_id=request_id,
+        user_message_id=user_message.id,
+        assistant_message_id=assistant_message.id,
+    )
+
+
+@router.patch(
+    "/api/chat/messages/{message_id}/metadata",
+    response_model=ChatMessageMetadataResponse,
+)
+async def patch_chat_message_metadata(
+    message_id: str, request: UpdateChatMessageMetadataRequest
+):
+    """Patch metadata fields on a persisted chat message."""
+    try:
+        message = await graph_store.update_chat_message_metadata(
+            message_id, request.metadata
+        )
+        return ChatMessageMetadataResponse(message=message)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        await graph_store.log_error("patch_chat_message_metadata", str(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @router.post("/api/chat/message", response_model=ChatMessageResponse)
 async def send_chat_message(request: ChatMessageRequest):
-    """Send a message to the architecture agent."""
+    """Compatibility endpoint for non-streaming chat requests."""
+    assistant_message_id: Optional[str] = None
     try:
-        # Import here to avoid circular dependency
         from services.agent_service import agent_service
 
-        result = await agent_service.process_message(
-            request.project_id, request.message, request.history
+        project = await graph_store.get_project(request.project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+        disabled_reason = _ensure_chat_enabled(project.status)
+        if disabled_reason:
+            raise HTTPException(status_code=400, detail=disabled_reason)
+
+        await graph_store.create_chat_message(
+            project_id=request.project_id,
+            role="user",
+            content=request.message,
+            metadata={"mode": "sync"},
         )
+        assistant_message = await graph_store.create_chat_message(
+            project_id=request.project_id,
+            role="assistant",
+            content="",
+            metadata={"status": "pending", "mode": "sync"},
+        )
+        assistant_message_id = assistant_message.id
+
+        result = await agent_service.process_message(
+            project_id=request.project_id,
+            message=request.message,
+            history=request.history,
+            context=request.context,
+        )
+
+        await graph_store.update_chat_message_content(
+            assistant_message.id, result.get("message", "")
+        )
+        metadata_updates: Dict[str, Any] = {"status": "completed", "mode": "sync"}
+        if result.get("usage"):
+            metadata_updates["usage"] = result["usage"]
+        if result.get("proposal"):
+            metadata_updates["proposal"] = result["proposal"]
+        await graph_store.update_chat_message_metadata(assistant_message.id, metadata_updates)
 
         return ChatMessageResponse(
             message=result["message"],
             proposal=result.get("proposal"),
             usage=result.get("usage"),
         )
-    except Exception as e:
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if assistant_message_id:
+            await graph_store.update_chat_message_metadata(
+                assistant_message_id,
+                {"status": "error", "mode": "sync", "error": str(exc)},
+            )
         await graph_store.log_error(
-            "chat_message", str(e), project_id=request.project_id
+            "chat_message",
+            str(exc),
+            project_id=request.project_id,
         )
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 # Proposal endpoints
