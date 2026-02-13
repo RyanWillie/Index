@@ -1,239 +1,186 @@
-# Architecture Design Tool
+# Index: Terminal Runtime + MCP Architecture Tool
 
-A desktop application for visualizing codebase architecture and collaborating with an AI agent to design system changes.
+Desktop application for indexing codebases, visualizing architecture, and running spec-driven architecture chat through a first-class terminal runtime (Codex CLI or Claude Code CLI).
 
-## Current Status: Phase 4 Complete ✓
+## What Changed
 
-### What's Working
+The app now uses a hard-cutover runtime architecture:
 
-**Frontend (Electron + React):**
-- ✓ Electron app with automatic backend startup
-- ✓ Graph visualization with react-flow
-- ✓ Nodes colored by subsystem
-- ✓ Interactive graph (zoom, pan, click)
-- ✓ Side panel with filters (subsystem, layer)
-- ✓ Detail panel showing component info
-- ✓ Real-time progress updates via WebSocket
-- ✓ Project selection dialog
-- ✓ Dark theme UI with TailwindCSS
+- Chat-time architecture reasoning runs through persistent per-project terminal sessions.
+- Index-time architecture synthesis runs through the same runtime path.
+- Architecture/repo/spec context is provided through an internal read-only MCP bridge.
+- Legacy direct Anthropic/LangChain/LangGraph orchestration is removed from active execution paths.
 
-**Backend (Python + FastAPI):**
-- ✓ FastAPI server with CORS configured
-- ✓ SQLite database schema (10 tables)
-- ✓ WebSocket manager for real-time updates
-- ✓ Complete REST API endpoints
-- ✓ Pydantic models for type safety
-- ✓ GraphStore for database operations
-- ✓ **AST-based code indexer** - Extracts classes, functions, relationships
-- ✓ **Semantic analyzer** - Uses Claude API to identify subsystems, layers, patterns
-- ✓ Progress tracking via WebSocket
+## Runtime Architecture
 
-**Indexing Capabilities:**
-- ✓ Parses Python files with AST
-- ✓ Extracts components: modules, classes, functions/methods
-- ✓ Detects relationships: imports, contains, inheritance
-- ✓ Captures code snippets for context
-- ✓ Tracks function calls and parameters
+```
+Frontend (Electron + React)
+  -> REST + WebSocket
+Backend (FastAPI)
+  -> Runtime Session Manager (per-project persistent sessions)
+  -> Provider Adapter (Codex CLI or Claude Code CLI)
+  -> Internal MCP Bridge (/internal/runtime/mcp/{project_id})
+  -> GraphStore (SQLite)
+```
 
-**Semantic Analysis (Claude API):**
-- ✓ Identifies subsystems and their responsibilities
-- ✓ Identifies architectural layers (API, Service, Data)
-- ✓ Detects data flows between subsystems
-- ✓ Identifies architectural patterns (MVC, Repository, etc.)
-- ✓ Flags architectural concerns
-- ✓ Enriches components with subsystem/layer tags
+## Key Behavior
 
-### Quick Start
+- First run with no default provider: runtime selector modal is shown.
+- Provider selection is persisted in `app_settings` in SQLite.
+- One runtime session is maintained per project and reused across turns.
+- Sessions expire after `RUNTIME_SESSION_IDLE_MINUTES`.
+- Runtime mode defaults to read-only planning (`RUNTIME_READ_ONLY=true`).
+- Agent dock includes a PTY-backed Terminal tab with live stream, command input, and one-click `Run Codex` / `Run Claude` actions.
 
-#### Option 1: Run the Full App (Recommended)
+## Setup
+
+### 1) Backend
 
 ```bash
-# 1. Setup backend
 cd backend
 uv venv
 source .venv/bin/activate
 uv pip install -r requirements.txt
-
-# 2. Configure API key (optional but recommended)
 cp .env.example .env
-# Edit .env and add: ANTHROPIC_API_KEY=your_key_here
+```
 
-# 3. Run frontend (automatically starts backend)
-cd ../frontend
+### 2) Install at least one runtime CLI
+
+- Codex CLI (`codex`) and/or Claude Code CLI (`claude`) must be installed and authenticated.
+- The backend discovers providers from `PATH` (`shutil.which`).
+
+### 3) Frontend
+
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-The Electron app will launch and automatically start the backend server!
+On first run, select the runtime provider in the in-app modal.
+The frontend now includes a native PTY dependency (`node-pty`) for integrated terminal sessions.
 
-#### Option 2: Run Backend Standalone (for testing)
+## Environment Variables
 
-```bash
-cd backend
-source .venv/bin/activate
-python main.py
-# Server runs at http://127.0.0.1:8000
+Defined in `/Users/ryanwilliamson/Development/Projects/Index/backend/.env.example`:
 
-# Test
-curl http://127.0.0.1:8000/health
-python test_indexer.py
-```
-
-**Note:** Semantic analysis requires `ANTHROPIC_API_KEY` in `.env`. Without it, the tool still works but skips semantic analysis.
-
-## Testing
-
-### Backend
-```bash
-pytest
-```
-
-### Frontend
-```bash
-cd frontend
-npm test
-```
-
-## Architecture Overview
-
-```
-┌─────────────────────────────────────────────────┐
-│           Frontend (Electron + React)           │
-│  ┌───────────────────────────────────────────┐  │
-│  │  Graph Visualization (react-flow)         │  │
-│  │  Chat Interface                           │  │
-│  │  Proposal Viewer                          │  │
-│  └───────────────────────────────────────────┘  │
-└─────────────────┬───────────────────────────────┘
-                  │ REST API + WebSocket
-┌─────────────────▼───────────────────────────────┐
-│          Backend (FastAPI + Python)             │
-│  ┌───────────────────────────────────────────┐  │
-│  │  Indexer (AST parsing)                    │  │
-│  │  Semantic Analyzer (Claude API)           │  │
-│  │  Architecture Agent (Claude API)          │  │
-│  │  Proposal Validator                       │  │
-│  │  Spec Generator (Claude API)              │  │
-│  └───────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────┐  │
-│  │  GraphStore (SQLite)                      │  │
-│  └───────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────┘
-```
-
-## Technology Stack
-
-### Backend
-- **Framework:** FastAPI 0.115+
-- **Python:** 3.10+ (tested with 3.13)
-- **Database:** SQLite3
-- **AI:** Anthropic Claude API (claude-sonnet-4-20250514)
-- **Package Manager:** UV (fast dependency management)
-
-### Frontend (Coming in Phase 4)
-- **Framework:** Electron 28+
-- **UI:** React 18+ with TypeScript
-- **State:** Zustand
-- **Graph:** react-flow
-- **Styling:** TailwindCSS
+- `DATABASE_PATH`
+- `HOST`
+- `PORT`
+- `RUNTIME_DEFAULT_PROVIDER`
+- `RUNTIME_READ_ONLY`
+- `RUNTIME_SESSION_IDLE_MINUTES`
+- `CODEX_BIN`
+- `CLAUDE_BIN`
+- `RUNTIME_PERSONA_PATH`
 
 ## API Endpoints
 
-### Core Endpoints
-- `GET /health` - Health check
-- `WS /ws/{project_id}` - WebSocket connection
+### Runtime
 
-### Projects
-- `POST /api/projects` - Index a new project
-- `GET /api/projects/{id}` - Get project details
-- `GET /api/projects/{id}/graph` - Get graph with filters
-- `GET /api/projects/{id}/system-metadata` - Get semantic analysis
+- `GET /api/runtime/providers`
+- `PUT /api/runtime/default-provider`
+- `GET /api/projects/{project_id}/runtime-session`
+- `POST /api/projects/{project_id}/runtime-session/reset`
 
-### Components
-- `GET /api/components/{id}` - Get component details
-- `GET /api/components/{id}/relationships` - Get relationships
+### Chat (unchanged request/response contracts)
 
-### Chat
-- `POST /api/chat/message` - Send message to agent
+- `POST /api/chat/stream/start`
+- `POST /api/chat/message`
+- `GET /api/projects/{project_id}/chat-history`
 
-### Proposals
-- `POST /api/proposals` - Create and validate proposal
-- `GET /api/proposals/{id}` - Get proposal
-- `POST /api/proposals/{id}/apply` - Apply proposal
-- `POST /api/proposals/{id}/reject` - Reject proposal
+### Architecture (unchanged response shape)
 
-### Snapshots
-- `GET /api/projects/{id}/snapshots` - List snapshots
-- `POST /api/snapshots/{id}/restore` - Restore snapshot
+- `GET /api/projects/{project_id}/architecture`
+- `GET /api/projects/{project_id}/architecture/{node_id}/components`
 
-### Specs
-- `POST /api/specs/generate` - Generate spec
-- `GET /api/specs` - List specs
-- `GET /api/specs/{id}` - Get spec
+### Internal MCP Bridge
 
-## Database Schema
+- `POST /internal/runtime/mcp/{project_id}`
 
-### Components Table
-Stores code components (classes, functions, modules)
-- Subsystem and layer classification
-- Code snippets for context
-- File path and line number
+## WebSocket Activity Events
 
-### Relationships Table
-Stores relationships between components
-- Types: imports, calls, inherits, uses
-- Metadata for additional context
+`agent_activity` includes:
 
-### System Metadata Table
-Stores semantic analysis results
-- Identified subsystems
-- Architectural layers
-- Data flows and patterns
-- Architectural concerns
+- `session_start`
+- `persona`
+- `mcp_call`
+- `mcp_result`
+- `drafting`
+- `complete`
+- `error`
 
-## Next Steps: Phase 5 - Architecture Agent
+## Runtime MCP Tools
 
-**Implement the AI Agent for Proposing Changes:**
-1. Build agent service with Claude API
-2. Create system prompt with architectural context
-3. Generate architectural change proposals
-4. Extract and parse proposal JSON
-5. Integrate chat interface in frontend
+Read-only tools exposed by the internal MCP bridge:
 
-The frontend is ready with a beautiful graph visualization!
+- `architecture_overview`
+- `architecture_search`
+- `component_lookup`
+- `relationship_neighbors`
+- `proposal_history`
+- `spec_history`
+- `repo_read_file`
+- `repo_search`
 
-## Development Notes
+Safety controls:
 
-### Why UV?
-Using UV for dependency management because it's:
-- **Fast:** 10-100x faster than pip
-- **Reliable:** Better dependency resolution
-- **Compatible:** Drop-in replacement for pip
+- File access restricted to project root.
+- Traversal attempts are blocked.
+- Read/search output is capped.
+- No mutating MCP tools are exposed.
 
-### Database Location
-SQLite database is stored at: `~/.arch/global.db`
+## Electron Terminal Integration
 
-This allows multiple projects to be indexed and managed from a single database.
+- The app exposes terminal lifecycle over secure preload IPC:
+  - `terminal-create-session`
+  - `terminal-write`
+  - `terminal-kill-session`
+  - `terminal-get-session`
+- Streaming terminal events are forwarded to renderer:
+  - `terminal:data`
+  - `terminal:exit`
+  - `terminal:error`
 
-### WebSocket Events
-The backend sends real-time updates via WebSocket:
-- `indexing_progress` - Progress during indexing (0-100%)
-- `indexing_complete` - When indexing finishes
-- `analysis_progress` - Progress during semantic analysis
-- `proposal_applied` - When a proposal is applied
+Troubleshooting:
 
-## Implementation Progress
+- If terminal session creation fails with `posix_spawnp failed`, restart the frontend so the runtime permission fix is applied.
+- If needed manually: `chmod +x frontend/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper`
+- If native module ABI mismatch occurs: `cd frontend && npx electron-rebuild -f -w node-pty`
 
-This project follows a phased implementation approach:
-- ✅ Phase 1: Foundation (FastAPI, Database, WebSocket, REST API)
-- ✅ Phase 2: Indexing System (AST parsing, component extraction)
-- ✅ Phase 3: Semantic Analysis (Claude API integration, subsystem identification)
-- ✅ Phase 4: Frontend Visualization (Electron + React + Graph visualization)
-- ⏭️ Phase 5: Architecture Agent (next - AI-powered proposal generation)
-- 📋 Phase 6: Proposal System (validation, application)
-- 📋 Phase 7: Snapshots & Validation
-- 📋 Phase 8: Spec Generation
-- 📋 Phase 9: Testing & Polish
+## Stable Playwright Smoke
+
+To run a repeatable Electron terminal smoke flow (open app -> Terminal tab -> Start Shell -> Run Codex -> Run Claude):
+
+```bash
+cd frontend
+npm run smoke:terminal:fresh
+```
+
+This harness is implemented in `/Users/ryanwilliamson/Development/Projects/Index/frontend/electron_terminal_smoke.mjs` and writes artifacts to:
+
+- `/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/electron_terminal_smoke_results.json`
+- `/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/electron_terminal_after_commands.png`
+- `/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/terminal_buffer_tail.txt`
+
+Notes:
+
+- Renderer dev server is pinned to `http://127.0.0.1:5173/` via `frontend/electron.vite.config.ts`.
+- The smoke run sets `ELECTRON_DISABLE_DEVTOOLS=1` so Playwright always targets the app window (not DevTools).
+
+## Verification
+
+Backend tests:
+
+```bash
+backend/.venv/bin/python -m pytest -q tests/backend
+```
+
+Frontend tests:
+
+```bash
+npm --prefix frontend run test
+```
 
 ## License
 

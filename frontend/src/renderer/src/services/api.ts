@@ -10,6 +10,8 @@ import type {
   ChatMessage,
   ChatMessageMetadata,
   ChatStreamStartResponse,
+  RuntimeProvidersResponse,
+  RuntimeSession,
 } from '../types'
 
 interface WebSocketCallbacks {
@@ -57,6 +59,47 @@ class ApiClient {
   }
 
   // Projects
+  async getRuntimeProviders(): Promise<RuntimeProvidersResponse> {
+    const response = await fetch(`${this.baseUrl}/api/runtime/providers`)
+    return await this.parseJsonOrThrow<RuntimeProvidersResponse>(
+      response,
+      'Failed to load runtime providers'
+    )
+  }
+
+  async setDefaultRuntimeProvider(providerId: string): Promise<{ default_provider: string }> {
+    const response = await fetch(`${this.baseUrl}/api/runtime/default-provider`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider_id: providerId }),
+    })
+    return await this.parseJsonOrThrow<{ default_provider: string }>(
+      response,
+      'Failed to set runtime provider'
+    )
+  }
+
+  async getRuntimeSession(projectId: string): Promise<RuntimeSession> {
+    const response = await fetch(`${this.baseUrl}/api/projects/${projectId}/runtime-session`)
+    return await this.parseJsonOrThrow<RuntimeSession>(
+      response,
+      'Failed to load runtime session'
+    )
+  }
+
+  async resetRuntimeSession(projectId: string): Promise<RuntimeSession> {
+    const response = await fetch(
+      `${this.baseUrl}/api/projects/${projectId}/runtime-session/reset`,
+      {
+        method: 'POST',
+      }
+    )
+    return await this.parseJsonOrThrow<RuntimeSession>(
+      response,
+      'Failed to reset runtime session'
+    )
+  }
+
   async indexProject(
     path: string,
     name?: string

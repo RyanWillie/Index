@@ -4,7 +4,6 @@ import uuid
 from fastapi.testclient import TestClient
 
 import api.routes as routes_module
-from config import settings
 from database.connection import db
 from database.graph_store import graph_store
 from main import app
@@ -24,9 +23,9 @@ def _new_project(status: str = "indexing"):
     return project
 
 
-def test_chat_history_disabled_when_missing_api_key(monkeypatch):
+def test_chat_history_disabled_when_no_runtime_provider():
     db.initialize_schema()
-    monkeypatch.setattr(settings, "anthropic_api_key", "")
+    asyncio.run(graph_store.set_default_runtime_provider(""))
 
     project = _new_project(status="indexed")
     response = client.get(f"/api/projects/{project.id}/chat-history")
@@ -34,16 +33,20 @@ def test_chat_history_disabled_when_missing_api_key(monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["chat_enabled"] is False
-    assert "ANTHROPIC_API_KEY" in payload["disabled_reason"]
+    assert "runtime provider" in payload["disabled_reason"].lower()
 
 
 def test_stream_start_creates_user_and_assistant_messages(monkeypatch):
     db.initialize_schema()
-    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    asyncio.run(graph_store.set_default_runtime_provider("codex"))
+
+    async def chat_enabled(_status: str):
+        return None
 
     async def fake_stream_task(*args, **kwargs):
         return None
 
+    monkeypatch.setattr(routes_module, "_ensure_chat_enabled", chat_enabled)
     monkeypatch.setattr(routes_module, "_start_stream_task", fake_stream_task)
 
     project = _new_project(status="indexed")
@@ -72,7 +75,7 @@ def test_stream_start_creates_user_and_assistant_messages(monkeypatch):
 
 def test_patch_chat_message_metadata_endpoint(monkeypatch):
     db.initialize_schema()
-    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    asyncio.run(graph_store.set_default_runtime_provider("codex"))
 
     project = _new_project(status="indexed")
     message = asyncio.run(
@@ -93,4 +96,3 @@ def test_patch_chat_message_metadata_endpoint(monkeypatch):
     payload = response.json()["message"]
     assert payload["metadata"]["proposal_id"] == "proposal-123"
     assert payload["metadata"]["proposal_status"] == "pending"
-

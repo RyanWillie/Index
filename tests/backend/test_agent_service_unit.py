@@ -50,7 +50,7 @@ def test_returns_none_for_malformed_proposal_json():
     assert proposal is None
 
 
-async def test_build_system_prompt_handles_datetime_fields(monkeypatch):
+async def test_build_architecture_context_handles_datetime_fields(monkeypatch):
     from datetime import datetime, UTC
 
     from models.domain import (
@@ -118,5 +118,6 @@ async def test_build_system_prompt_handles_datetime_fields(monkeypatch):
         agent_service_module.graph_store, "get_architectural_graph", fake_get_architecture
     )
 
-    prompt = await service._build_system_prompt("proj-1", context=None)
-    assert "Architecture Context" in prompt
+    context = await service._build_architecture_context("proj-1", context=None)
+    assert context["project"]["id"] == "proj-1"
+    assert len(context["architecture_nodes"]) == 1

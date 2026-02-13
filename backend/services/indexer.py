@@ -139,7 +139,7 @@ class IndexerService:
                 {"progress": 0.5, "phase": "cross_language", "message": "Cross-language resolution complete"},
             )
 
-            # Phase 3: Architecture analysis via Index Agent (50-100% of progress)
+            # Phase 3: Architecture analysis via terminal runtime (50-100% of progress)
             await websocket_manager.send_message(
                 project_id,
                 "indexing_progress",
@@ -147,9 +147,9 @@ class IndexerService:
             )
 
             # Import here to avoid circular dependency
-            from services.index_agent import index_agent
+            from services.runtime_analyzer import runtime_architecture_analyzer
 
-            await index_agent.analyze(project_id)
+            await runtime_architecture_analyzer.analyze(project_id)
 
             # Mark as complete
             await graph_store.update_project(project_id, status="indexed")

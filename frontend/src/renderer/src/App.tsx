@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import TopBar from './components/TopBar'
 import GraphView from './components/GraphView'
 import SidePanel from './components/SidePanel'
 import DetailPanel from './components/DetailPanel'
 import AgentDock from './components/AgentDock'
+import RuntimeSelector from './components/RuntimeSelector'
 import { useProjectStore } from './stores/projectStore'
 
 function App() {
@@ -11,6 +12,24 @@ function App() {
   const [showDetailPanel, setShowDetailPanel] = useState(true)
   const selectedComponent = useProjectStore((state) => state.selectedComponent)
   const selectedArchNode = useProjectStore((state) => state.selectedArchNode)
+  const currentProject = useProjectStore((state) => state.currentProject)
+  const loadRuntimeProviders = useProjectStore((state) => state.loadRuntimeProviders)
+  const loadRuntimeSession = useProjectStore((state) => state.loadRuntimeSession)
+
+  useEffect(() => {
+    void loadRuntimeProviders()
+  }, [loadRuntimeProviders])
+
+  useEffect(() => {
+    if (!currentProject) return
+
+    void loadRuntimeSession()
+    const timer = window.setInterval(() => {
+      void loadRuntimeSession()
+    }, 15000)
+
+    return () => window.clearInterval(timer)
+  }, [currentProject, loadRuntimeSession])
 
   return (
     <div className="h-screen w-screen flex flex-col bg-obsidian text-cream font-body">
@@ -42,6 +61,7 @@ function App() {
           </div>
         )}
       </div>
+      <RuntimeSelector />
     </div>
   )
 }

@@ -4,9 +4,6 @@ export default function DetailPanel() {
   const {
     selectedComponent,
     selectedArchNode,
-    architectureGraph,
-    graphData,
-    expandArchNode,
     viewMode,
     expandedNodeId,
   } = useProjectStore()

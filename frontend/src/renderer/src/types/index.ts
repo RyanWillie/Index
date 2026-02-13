@@ -116,8 +116,21 @@ export interface IndexingProgress {
 
 export interface AgentActivityEntry {
   timestamp: number
-  activity_type: 'analyze' | 'explore_start' | 'explore_result' | 'synthesize' | 'complete' | 'error'
+  activity_type:
+    | 'analyze'
+    | 'explore_start'
+    | 'explore_result'
+    | 'synthesize'
+    | 'session_start'
+    | 'persona'
+    | 'mcp_call'
+    | 'mcp_result'
+    | 'drafting'
+    | 'complete'
+    | 'error'
   message: string
+  provider_id?: 'codex' | 'claude' | string
+  mcp_url?: string
   iteration?: number
   requests?: { files: string[]; question: string }[]
   files?: string[]
@@ -211,6 +224,27 @@ export interface ChatStreamErrorEvent {
   request_id: string
   assistant_message_id: string
   error: string
+}
+
+export interface RuntimeProvider {
+  id: 'codex' | 'claude' | string
+  label: string
+  available: boolean
+  binary_path?: string | null
+  reason?: string | null
+}
+
+export interface RuntimeProvidersResponse {
+  providers: RuntimeProvider[]
+  default_provider: string | null
+}
+
+export interface RuntimeSession {
+  project_id: string
+  provider_id: string | null
+  has_session: boolean
+  cli_session_id: string | null
+  last_used_at: string | null
 }
 
 // React Flow types

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ReactFlow,
   Background,
@@ -12,7 +12,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useProjectStore } from '../stores/projectStore'
-import type { Component, Relationship, ArchitecturalNode } from '../types'
+import type { Component, ArchitecturalNode } from '../types'
 import { getLayoutedElements, getLayeredLayout, getSubsystemLayout } from '../utils/layoutGraph'
 
 // Warm subsystem palette
@@ -74,8 +74,8 @@ export default function GraphView() {
     setViewMode,
   } = useProjectStore()
 
-  const [nodes, setNodes, onNodesChange] = useNodesState([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState([])
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [layout, setLayout] = useState<LayoutType>('hierarchical')
 
   // ---- Architecture mode rendering ----
@@ -91,7 +91,7 @@ export default function GraphView() {
       return
     }
 
-    const newNodes: Node[] = archNodes.map((node, index) => {
+    const newNodes: Node[] = archNodes.map((node) => {
       const baseColor = ARCH_NODE_COLORS[node.node_type] || ARCH_NODE_COLORS['module_group']
       const isSelected = selectedArchNode?.id === node.id
       const componentCount = node.component_ids?.length || 0
@@ -186,7 +186,7 @@ export default function GraphView() {
     }
 
     // Create nodes from components
-    const newNodes: Node[] = graphData.components.map((component, index) => {
+    const newNodes: Node[] = graphData.components.map((component) => {
       const baseColor = component.subsystem
         ? SUBSYSTEM_COLORS[component.subsystem] || SUBSYSTEM_COLORS['Config']
         : TYPE_COLORS[component.type] || '#5a5a58'

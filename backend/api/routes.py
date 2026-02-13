@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
 
 from models.requests import (
     IndexProjectRequest,
@@ -15,6 +15,7 @@ from models.requests import (
     CreateProposalRequest,
     ApplyProposalRequest,
     GenerateSpecRequest,
+    SetDefaultRuntimeProviderRequest,
 )
 from models.responses import (
     HealthResponse,
@@ -33,22 +34,23 @@ from models.responses import (
     SnapshotListResponse,
     ArchitectureGraphResponse,
     ArchNodeComponentsResponse,
+    RuntimeProvidersResponse,
+    RuntimeProviderResponse,
+    RuntimeSessionResponse,
+    RuntimeDefaultProviderResponse,
     ErrorResponse,
 )
 from database.graph_store import graph_store
 from api.websocket import websocket_manager
-from config import settings
 
 router = APIRouter()
 
 
-def _ensure_chat_enabled(project_status: str) -> Optional[str]:
+async def _ensure_chat_enabled(project_status: str) -> Optional[str]:
     """Return disabled reason when chat should not be available."""
-    if not settings.anthropic_api_key:
-        return "Set ANTHROPIC_API_KEY in backend/.env to enable architecture chat."
-    if project_status != "indexed":
-        return "Chat is available after indexing completes."
-    return None
+    from services.runtime.session_manager import runtime_session_manager
+
+    return await runtime_session_manager.get_chat_disabled_reason(project_status)
 
 
 async def _start_stream_task(
@@ -161,6 +163,88 @@ async def _start_stream_task(
 async def health_check():
     """Health check endpoint."""
     return HealthResponse(status="healthy", version="1.0.0")
+
+
+# Runtime endpoints
+@router.get("/api/runtime/providers", response_model=RuntimeProvidersResponse)
+async def get_runtime_providers():
+    """Get terminal runtime providers and default selection."""
+    from services.runtime.session_manager import runtime_session_manager
+
+    providers = await runtime_session_manager.list_providers()
+    default_provider = await runtime_session_manager.get_default_provider()
+    return RuntimeProvidersResponse(
+        providers=[RuntimeProviderResponse(**provider) for provider in providers],
+        default_provider=default_provider,
+    )
+
+
+@router.put(
+    "/api/runtime/default-provider",
+    response_model=RuntimeDefaultProviderResponse,
+)
+async def set_default_runtime_provider(request: SetDefaultRuntimeProviderRequest):
+    """Persist default terminal runtime provider."""
+    from services.runtime.session_manager import runtime_session_manager
+
+    try:
+        provider_id = await runtime_session_manager.set_default_provider(
+            request.provider_id
+        )
+        return RuntimeDefaultProviderResponse(default_provider=provider_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        await graph_store.log_error("set_default_runtime_provider", str(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get(
+    "/api/projects/{project_id}/runtime-session",
+    response_model=RuntimeSessionResponse,
+)
+async def get_runtime_session(project_id: str):
+    """Get runtime session state for a project."""
+    from services.runtime.session_manager import runtime_session_manager
+
+    project = await graph_store.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    snapshot = await runtime_session_manager.get_session_snapshot(project_id)
+    return RuntimeSessionResponse(**snapshot)
+
+
+@router.post(
+    "/api/projects/{project_id}/runtime-session/reset",
+    response_model=RuntimeSessionResponse,
+)
+async def reset_runtime_session(project_id: str):
+    """Reset runtime session state for a project."""
+    from services.runtime.session_manager import runtime_session_manager
+
+    project = await graph_store.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    snapshot = await runtime_session_manager.reset_session(project_id)
+    return RuntimeSessionResponse(**snapshot)
+
+
+@router.post("/internal/runtime/mcp/{project_id}")
+async def runtime_mcp_endpoint(project_id: str, request: Request):
+    """Internal MCP bridge endpoint for runtime providers."""
+    from services.runtime.architecture_mcp_server import architecture_mcp_server
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload must be an object")
+
+    return await architecture_mcp_server.handle_payload(payload, project_id)
 
 
 # WebSocket endpoint
@@ -340,7 +424,7 @@ async def get_chat_history(project_id: str):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    disabled_reason = _ensure_chat_enabled(project.status)
+    disabled_reason = await _ensure_chat_enabled(project.status)
     messages = await graph_store.list_chat_history(project_id)
     return ChatHistoryResponse(
         messages=messages,
@@ -358,7 +442,7 @@ async def start_chat_stream(request: ChatStreamStartRequest):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    disabled_reason = _ensure_chat_enabled(project.status)
+    disabled_reason = await _ensure_chat_enabled(project.status)
     if disabled_reason:
         raise HTTPException(status_code=400, detail=disabled_reason)
 
@@ -444,7 +528,7 @@ async def send_chat_message(request: ChatMessageRequest):
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
 
-        disabled_reason = _ensure_chat_enabled(project.status)
+        disabled_reason = await _ensure_chat_enabled(project.status)
         if disabled_reason:
             raise HTTPException(status_code=400, detail=disabled_reason)
 

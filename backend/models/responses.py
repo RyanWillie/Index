@@ -125,6 +125,39 @@ class ArchNodeComponentsResponse(BaseModel):
     relationships: List[Relationship]
 
 
+class RuntimeProviderResponse(BaseModel):
+    """Terminal runtime provider status."""
+
+    id: str
+    label: str
+    available: bool
+    binary_path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class RuntimeProvidersResponse(BaseModel):
+    """Runtime providers plus current default selection."""
+
+    providers: List[RuntimeProviderResponse]
+    default_provider: Optional[str] = None
+
+
+class RuntimeSessionResponse(BaseModel):
+    """Runtime session details for a project."""
+
+    project_id: str
+    provider_id: Optional[str] = None
+    has_session: bool
+    cli_session_id: Optional[str] = None
+    last_used_at: Optional[str] = None
+
+
+class RuntimeDefaultProviderResponse(BaseModel):
+    """Response after changing default provider."""
+
+    default_provider: str
+
+
 class ErrorResponse(BaseModel):
     """Error response."""
 

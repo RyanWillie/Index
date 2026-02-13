@@ -9,6 +9,8 @@ import type {
   AgentActivityEntry,
   ChatMessage,
   ChatMessageMetadata,
+  RuntimeProvider,
+  RuntimeSession,
 } from '../types'
 import { apiClient } from '../services/api'
 
@@ -82,7 +84,18 @@ interface ProjectState {
   activeAssistantMessageId: string | null
   chatError: string | null
 
+  // Runtime selection/session state
+  runtimeProviders: RuntimeProvider[]
+  defaultRuntimeProvider: string | null
+  runtimeSelectionRequired: boolean
+  runtimeSession: RuntimeSession | null
+  runtimeError: string | null
+
   // Actions
+  loadRuntimeProviders: () => Promise<void>
+  setDefaultRuntimeProvider: (providerId: string) => Promise<void>
+  loadRuntimeSession: () => Promise<void>
+  resetRuntimeSession: () => Promise<void>
   indexProject: (path: string, name?: string) => Promise<void>
   loadProject: (projectId: string) => Promise<void>
   loadGraph: (filters?: { component_type?: string; subsystem?: string; layer?: string }) => Promise<void>
@@ -129,10 +142,12 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         })
 
         try {
+          await get().loadRuntimeProviders()
           await get().loadGraph()
           await get().loadArchitecture()
           await get().loadSystemMetadata()
           await get().loadChatHistory()
+          await get().loadRuntimeSession()
           const project = get().currentProject
           if (project) {
             const updatedProject = await apiClient.getProject(project.id)
@@ -243,6 +258,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         await get().loadGraph()
         await get().loadArchitecture()
         await get().loadSystemMetadata()
+        await get().loadRuntimeSession()
       },
     })
   }
@@ -269,9 +285,79 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     activeChatRequestId: null,
     activeAssistantMessageId: null,
     chatError: null,
+    runtimeProviders: [],
+    defaultRuntimeProvider: null,
+    runtimeSelectionRequired: false,
+    runtimeSession: null,
+    runtimeError: null,
+
+    loadRuntimeProviders: async () => {
+      try {
+        const payload = await apiClient.getRuntimeProviders()
+        const hasAvailableProvider = payload.providers.some((provider) => provider.available)
+        set({
+          runtimeProviders: payload.providers,
+          defaultRuntimeProvider: payload.default_provider,
+          runtimeSelectionRequired: hasAvailableProvider && !payload.default_provider,
+          runtimeError: null,
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({
+          runtimeProviders: [],
+          defaultRuntimeProvider: null,
+          runtimeSelectionRequired: false,
+          runtimeError: msg,
+        })
+      }
+    },
+
+    setDefaultRuntimeProvider: async (providerId: string) => {
+      try {
+        await apiClient.setDefaultRuntimeProvider(providerId)
+        await get().loadRuntimeProviders()
+        await get().loadChatHistory()
+        const project = get().currentProject
+        if (project) {
+          await get().loadRuntimeSession()
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ runtimeError: msg })
+        throw error
+      }
+    },
+
+    loadRuntimeSession: async () => {
+      const project = get().currentProject
+      if (!project) {
+        set({ runtimeSession: null })
+        return
+      }
+      try {
+        const session = await apiClient.getRuntimeSession(project.id)
+        set({ runtimeSession: session, runtimeError: null })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ runtimeError: msg })
+      }
+    },
+
+    resetRuntimeSession: async () => {
+      const project = get().currentProject
+      if (!project) return
+      try {
+        const session = await apiClient.resetRuntimeSession(project.id)
+        set({ runtimeSession: session, runtimeError: null })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        set({ runtimeError: msg })
+      }
+    },
 
     indexProject: async (path: string, name?: string) => {
       try {
+        await get().loadRuntimeProviders()
         set({
           isIndexing: true,
           indexingProgress: 0,
@@ -298,6 +384,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           await get().loadArchitecture()
           await get().loadSystemMetadata()
           await get().loadChatHistory()
+          await get().loadRuntimeSession()
           return
         }
 
@@ -313,6 +400,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     loadProject: async (projectId: string) => {
       try {
+        await get().loadRuntimeProviders()
         const project = await apiClient.getProject(projectId)
         set({ currentProject: project, chatError: null })
 
@@ -321,6 +409,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         await get().loadArchitecture()
         await get().loadSystemMetadata()
         await get().loadChatHistory()
+        await get().loadRuntimeSession()
       } catch (error) {
         console.error('Failed to load project:', error)
         throw error
@@ -667,6 +756,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         activeChatRequestId: null,
         activeAssistantMessageId: null,
         chatError: null,
+        runtimeProviders: [],
+        defaultRuntimeProvider: null,
+        runtimeSelectionRequired: false,
+        runtimeSession: null,
+        runtimeError: null,
       })
     },
   }

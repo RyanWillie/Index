@@ -58,3 +58,9 @@ class RestoreSnapshotRequest(BaseModel):
     """Request to restore a snapshot."""
 
     snapshot_id: str
+
+
+class SetDefaultRuntimeProviderRequest(BaseModel):
+    """Request to set the default terminal runtime provider."""
+
+    provider_id: str

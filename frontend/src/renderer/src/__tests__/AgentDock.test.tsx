@@ -34,5 +34,12 @@ describe('AgentDock', () => {
 
     expect(screen.getByText('Agent Activity')).toBeInTheDocument()
   })
-})
 
+  it('switches to terminal tab', () => {
+    render(<AgentDock />)
+
+    fireEvent.click(screen.getByRole('button', { name: /terminal/i }))
+
+    expect(screen.getByText('Terminal Session')).toBeInTheDocument()
+  })
+})

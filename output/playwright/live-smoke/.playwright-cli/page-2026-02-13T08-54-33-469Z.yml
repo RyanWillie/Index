@@ -1,0 +1,43 @@
+- generic [ref=e3]:
+  - generic [ref=e4]:
+    - generic [ref=e5]:
+      - generic [ref=e7]: A
+      - heading "Architecture" [level=1] [ref=e8]
+    - generic [ref=e10]:
+      - button "Index Project" [ref=e11] [cursor=pointer]
+      - button "Toggle Side Panel" [ref=e13] [cursor=pointer]:
+        - img [ref=e14]
+      - button "Toggle Detail Panel" [ref=e16] [cursor=pointer]:
+        - img [ref=e17]
+  - generic [ref=e19]:
+    - paragraph [ref=e22]: No data available
+    - generic [ref=e23]:
+      - generic [ref=e26]:
+        - generic [ref=e27]: A
+        - heading "No Project Loaded" [level=2] [ref=e28]
+        - paragraph [ref=e29]: Click “Index Project” to map your codebase
+      - generic [ref=e30]:
+        - generic [ref=e31]:
+          - button "Chat" [ref=e32] [cursor=pointer]
+          - button "Activity 0" [ref=e33] [cursor=pointer]:
+            - text: Activity
+            - generic [ref=e34]: "0"
+          - button "Terminal" [active] [ref=e35] [cursor=pointer]
+        - generic [ref=e50]:
+          - generic [ref=e51]:
+            - generic [ref=e52]:
+              - generic [ref=e53]: Terminal Session
+              - generic [ref=e54]: idle
+              - generic [ref=e55]: "default: claude"
+              - generic [ref=e56]: loading renderer
+            - generic [ref=e57]: No project selected
+          - generic [ref=e58]:
+            - button "Start Shell" [disabled] [ref=e59]
+            - button "Run Codex" [disabled] [ref=e60]
+            - button "Run Claude" [disabled] [ref=e61]
+            - button "Ctrl+C" [disabled] [ref=e62]
+            - button "Stop" [disabled] [ref=e63]
+            - button "Clear" [disabled] [ref=e64]
+          - generic [ref=e67]:
+            - textbox "Type command and press Enter..." [disabled] [ref=e68]
+            - button "Send" [disabled] [ref=e69]

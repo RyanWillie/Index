@@ -43,6 +43,15 @@ class DatabaseConnection:
             )
         """)
 
+        # App settings table (global key/value config)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         # Components table
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS components (
@@ -252,6 +261,10 @@ class DatabaseConnection:
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_chat_history_project_created
             ON chat_history(project_id, created_at)
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_app_settings_updated_at
+            ON app_settings(updated_at)
         """)
 
         conn.commit()

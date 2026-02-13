@@ -156,6 +156,43 @@ class GraphStore:
 
         self.conn.commit()
 
+    # App settings operations
+
+    async def get_app_setting(self, key: str) -> Optional[str]:
+        """Get global app setting by key."""
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT value FROM app_settings WHERE key = ?", (key,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return str(row["value"])
+
+    async def set_app_setting(self, key: str, value: str) -> None:
+        """Upsert a global app setting."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (key, value),
+        )
+        self.conn.commit()
+
+    async def get_default_runtime_provider(self) -> Optional[str]:
+        """Get persisted default runtime provider ID."""
+        value = await self.get_app_setting("runtime.default_provider")
+        if not value:
+            return None
+        return value
+
+    async def set_default_runtime_provider(self, provider_id: str) -> None:
+        """Persist default runtime provider ID."""
+        await self.set_app_setting("runtime.default_provider", provider_id)
+
     # Component operations
 
     async def create_component(self, component: Component) -> None:
@@ -841,6 +878,21 @@ class GraphStore:
             created_at=row["created_at"],
             applied_at=row["applied_at"],
         )
+
+    async def list_proposals(self, project_id: str, limit: int = 10) -> List[Proposal]:
+        """List proposals for a project, most recent first."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "SELECT id FROM proposals WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+            (project_id, limit),
+        )
+        rows = cursor.fetchall()
+        proposals: List[Proposal] = []
+        for row in rows:
+            proposal = await self.get_proposal(str(row["id"]))
+            if proposal:
+                proposals.append(proposal)
+        return proposals
 
     async def update_proposal(
         self,
