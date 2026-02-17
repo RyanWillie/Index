@@ -91,6 +91,25 @@ def test_extract_code_snippet_caps_at_ten_lines():
     assert snippet.split("\n")[-1] == "line 10"
 
 
+def test_classify_source_path_labels_test_and_generated_sources():
+    indexer = IndexerService()
+
+    assert (
+        indexer._classify_source_path("/repo", "/repo/tests/test_api.py")
+        == "test"
+    )
+    assert (
+        indexer._classify_source_path(
+            "/repo", "/repo/src/components/Button.generated.tsx"
+        )
+        == "generated"
+    )
+    assert (
+        indexer._classify_source_path("/repo", "/repo/src/app/main.py")
+        == "production"
+    )
+
+
 @pytest.mark.asyncio
 async def test_index_file_creates_hierarchical_ids_and_async_components(tmp_path, monkeypatch):
     indexer = IndexerService()

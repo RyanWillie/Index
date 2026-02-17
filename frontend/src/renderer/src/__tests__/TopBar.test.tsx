@@ -31,6 +31,7 @@ describe('TopBar', () => {
       <TopBar
         onToggleSidePanel={vi.fn()}
         onToggleDetailPanel={vi.fn()}
+        onOpenSettings={vi.fn()}
       />
     )
 
@@ -50,6 +51,7 @@ describe('TopBar', () => {
       <TopBar
         onToggleSidePanel={vi.fn()}
         onToggleDetailPanel={vi.fn()}
+        onOpenSettings={vi.fn()}
       />
     )
 

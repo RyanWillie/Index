@@ -115,6 +115,8 @@ class MCPTools:
             raise MCPToolError("name_or_id must not be empty")
 
         component = await graph_store.get_component(key)
+        if component and component.project_id != project_id:
+            component = None
         if not component:
             component = await graph_store.find_component_by_name(project_id, key)
         if not component:
@@ -132,7 +134,7 @@ class MCPTools:
         self, project_id: str, component_id: str, depth: int = 1
     ) -> Dict[str, Any]:
         component = await graph_store.get_component(component_id)
-        if not component:
+        if not component or component.project_id != project_id:
             raise MCPToolError(f"Component not found: {component_id}")
         depth = max(1, min(depth, 4))
 
@@ -167,7 +169,7 @@ class MCPTools:
         components = []
         for node_id in visited:
             comp = await graph_store.get_component(node_id)
-            if comp:
+            if comp and comp.project_id == project_id:
                 components.append(comp.model_dump(mode="json"))
 
         selected_rels = [

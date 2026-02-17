@@ -5,11 +5,13 @@ import SidePanel from './components/SidePanel'
 import DetailPanel from './components/DetailPanel'
 import AgentDock from './components/AgentDock'
 import RuntimeSelector from './components/RuntimeSelector'
+import MCPSettingsPanel from './components/MCPSettingsPanel'
 import { useProjectStore } from './stores/projectStore'
 
 function App() {
   const [showSidePanel, setShowSidePanel] = useState(true)
   const [showDetailPanel, setShowDetailPanel] = useState(true)
+  const [showMcpSettings, setShowMcpSettings] = useState(false)
   const selectedComponent = useProjectStore((state) => state.selectedComponent)
   const selectedArchNode = useProjectStore((state) => state.selectedArchNode)
   const currentProject = useProjectStore((state) => state.currentProject)
@@ -36,6 +38,7 @@ function App() {
       <TopBar
         onToggleSidePanel={() => setShowSidePanel(!showSidePanel)}
         onToggleDetailPanel={() => setShowDetailPanel(!showDetailPanel)}
+        onOpenSettings={() => setShowMcpSettings(true)}
       />
 
       <div className="flex-1 flex overflow-hidden">
@@ -62,6 +65,10 @@ function App() {
         )}
       </div>
       <RuntimeSelector />
+      <MCPSettingsPanel
+        open={showMcpSettings}
+        onClose={() => setShowMcpSettings(false)}
+      />
     </div>
   )
 }

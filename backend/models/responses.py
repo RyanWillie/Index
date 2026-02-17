@@ -158,6 +158,25 @@ class RuntimeDefaultProviderResponse(BaseModel):
     default_provider: str
 
 
+class CurrentProjectResponse(BaseModel):
+    """Response containing the currently open project for MCP context."""
+
+    project_id: Optional[str] = None
+    project: Optional[Project] = None
+
+
+class MCPStatusResponse(BaseModel):
+    """Response describing whether MCP server is running and reachable."""
+
+    fastmcp_available: bool
+    server_initialized: bool
+    asgi_app_ready: bool
+    session_manager_running: bool = False
+    import_error: Optional[str] = None
+    asgi_error: Optional[str] = None
+    mcp_endpoint: str
+
+
 class ErrorResponse(BaseModel):
     """Error response."""
 

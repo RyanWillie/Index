@@ -247,6 +247,24 @@ export interface RuntimeSession {
   last_used_at: string | null
 }
 
+export interface MCPStatus {
+  fastmcp_available: boolean
+  server_initialized: boolean
+  asgi_app_ready: boolean
+  session_manager_running: boolean
+  import_error: string | null
+  asgi_error: string | null
+  mcp_endpoint: string
+}
+
+export interface MCPProbeResult {
+  reachable: boolean
+  ok: boolean
+  status_code: number | null
+  body_preview: string | null
+  error: string | null
+}
+
 // React Flow types
 export interface NodeData {
   component: Component

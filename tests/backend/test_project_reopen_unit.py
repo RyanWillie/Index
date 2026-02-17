@@ -13,6 +13,7 @@ client = TestClient(app)
 
 def test_index_project_reuses_existing_indexed_project(monkeypatch):
     db.initialize_schema()
+    asyncio.run(graph_store.set_current_project_id(""))
 
     async def fake_index_project(*args, **kwargs):
         return None
@@ -42,3 +43,4 @@ def test_index_project_reuses_existing_indexed_project(monkeypatch):
 
     assert second_payload["project"]["id"] == project_id
     assert second_payload["message"] == "Project already indexed"
+    assert asyncio.run(graph_store.get_current_project_id()) == project_id

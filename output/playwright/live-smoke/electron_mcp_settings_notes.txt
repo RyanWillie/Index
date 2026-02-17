@@ -1,0 +1,14 @@
+MCP Settings panel smoke validation
+Date: 2026-02-14
+Flow: Launch Electron app -> Open Settings -> Refresh Status -> Probe /mcp
+Result:
+- Settings panel opened successfully.
+- MCP status endpoint returned overall state: Running.
+- Session manager status: YES.
+- Endpoint shown: http://127.0.0.1:8000/mcp
+- Probe result: Reachable (200).
+Artifacts:
+- electron_mcp_settings_initial.png
+- electron_mcp_settings_panel.png
+- electron_mcp_settings_panel_text.txt
+- electron_mcp_settings_smoke_results.json

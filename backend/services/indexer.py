@@ -209,6 +209,51 @@ class IndexerService:
             counts[ext] = counts.get(ext, 0) + 1
         return counts
 
+    @staticmethod
+    def _classify_source_path(root_path: str, file_path: str) -> str:
+        """Classify source file role for downstream relevance ranking."""
+        rel_path = os.path.relpath(file_path, root_path).replace("\\", "/")
+        rel_lower = rel_path.lower()
+        parts = [part for part in rel_lower.split("/") if part]
+        filename = parts[-1] if parts else rel_lower
+
+        if (
+            "tests" in parts
+            or "test" in parts
+            or "__tests__" in parts
+            or filename.startswith("test_")
+            or filename.endswith("_test.py")
+            or filename.endswith(".test.ts")
+            or filename.endswith(".test.tsx")
+            or filename.endswith(".spec.ts")
+            or filename.endswith(".spec.tsx")
+            or filename.endswith(".spec.js")
+            or filename.endswith(".spec.jsx")
+            or filename.endswith(".test.js")
+            or filename.endswith(".test.jsx")
+        ):
+            return "test"
+
+        if (
+            "vendor" in parts
+            or "third_party" in parts
+            or "third-party" in parts
+            or "deps" in parts
+        ):
+            return "vendor"
+
+        if (
+            "generated" in parts
+            or "__generated__" in parts
+            or filename.endswith(".generated.ts")
+            or filename.endswith(".generated.tsx")
+            or filename.endswith(".generated.js")
+            or filename.endswith(".generated.jsx")
+        ):
+            return "generated"
+
+        return "production"
+
     async def _index_file(self, project_id: str, root_path: str, file_path: str) -> Optional[IndexResult]:
         """Index a single source file using the appropriate language indexer.
 
@@ -228,9 +273,13 @@ class IndexerService:
                 return None
 
             result = indexer.index_file(project_id, root_path, file_path)
+            source_class = self._classify_source_path(root_path, file_path)
 
             # Store components and relationships
             for component in result.components:
+                metadata = dict(component.metadata or {})
+                metadata.setdefault("source_class", source_class)
+                component.metadata = metadata
                 await graph_store.create_component(component)
 
             for relationship in result.relationships:

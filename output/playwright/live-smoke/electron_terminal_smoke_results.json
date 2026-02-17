@@ -1,74 +1,74 @@
 {
-  "startedAt": "2026-02-13T09:43:34.310Z",
+  "startedAt": "2026-02-17T21:16:51.672Z",
   "steps": [
     {
-      "at": "2026-02-13T09:43:34.313Z",
+      "at": "2026-02-17T21:16:51.674Z",
       "name": "launch",
       "status": "start",
       "detail": "Launching Electron via Playwright"
     },
     {
-      "at": "2026-02-13T09:43:34.475Z",
+      "at": "2026-02-17T21:16:51.822Z",
       "name": "launch",
       "status": "ok",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:35.098Z",
+      "at": "2026-02-17T21:16:52.965Z",
       "name": "runtime-selector",
       "status": "start",
       "detail": "Handling provider modal if present"
     },
     {
-      "at": "2026-02-13T09:43:35.100Z",
+      "at": "2026-02-17T21:16:52.967Z",
       "name": "runtime-selector",
       "status": "ok",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:35.100Z",
+      "at": "2026-02-17T21:16:52.967Z",
       "name": "terminal-tab",
       "status": "start",
       "detail": "Opening terminal tab and initializing hook"
     },
     {
-      "at": "2026-02-13T09:43:35.122Z",
+      "at": "2026-02-17T21:16:52.991Z",
       "name": "terminal-tab",
       "status": "ok",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:35.122Z",
+      "at": "2026-02-17T21:16:52.991Z",
       "name": "start-shell",
       "status": "start",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:35.657Z",
+      "at": "2026-02-17T21:16:53.535Z",
       "name": "start-shell",
       "status": "ok",
-      "detail": "Session aa5f1c0b-c39e-41f6-9efb-34dfbc62dfd6"
+      "detail": "Session a0ec9dfd-76f0-4e87-b28e-c98bf9e29e9c"
     },
     {
-      "at": "2026-02-13T09:43:35.657Z",
+      "at": "2026-02-17T21:16:53.535Z",
       "name": "run-codex",
       "status": "start",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:38.675Z",
+      "at": "2026-02-17T21:16:56.554Z",
       "name": "run-codex",
       "status": "ok",
       "detail": "Clicked Run Codex"
     },
     {
-      "at": "2026-02-13T09:43:38.675Z",
+      "at": "2026-02-17T21:16:56.554Z",
       "name": "run-claude",
       "status": "start",
       "detail": ""
     },
     {
-      "at": "2026-02-13T09:43:41.702Z",
+      "at": "2026-02-17T21:16:59.572Z",
       "name": "run-claude",
       "status": "ok",
       "detail": "Clicked Run Claude"
@@ -83,14 +83,14 @@
     "uiTextSnapshot": "/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/ui_text_snapshot.txt"
   },
   "terminal": {
-    "sessionId": "aa5f1c0b-c39e-41f6-9efb-34dfbc62dfd6",
+    "sessionId": "a0ec9dfd-76f0-4e87-b28e-c98bf9e29e9c",
     "shell": "/bin/zsh",
     "cwd": "/Users/ryanwilliamson",
     "hasExited": false,
     "exitCode": null,
-    "bufferLength": 14742,
+    "bufferLength": 18250,
     "bufferTailContainsCodex": true,
     "bufferTailContainsClaude": true
   },
-  "finishedAt": "2026-02-13T09:43:41.973Z"
+  "finishedAt": "2026-02-17T21:17:00.020Z"
 }

@@ -23,8 +23,7 @@ Run Claude
 Ctrl+C
 Stop
 Clear
-  Tip: New Try the Codex App with 2x rate limits until April 2nd. Run
-  'codex app' or visit https://chatgpt.com/codex
+  Tip: New Try the Codex App with 2x rate limits until April 2nd. Run 'codex app' or visit https://chatgpt.com/codex
 › claude
    
 Send

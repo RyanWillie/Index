@@ -24,7 +24,13 @@ class GraphStore:
 
     def __init__(self):
         """Initialize graph store."""
-        self.conn = db.connect()
+        # Keep initialization lightweight; always resolve live connection lazily.
+        pass
+
+    @property
+    def conn(self):
+        """Return active DB connection, reconnecting after lifecycle shutdowns."""
+        return db.connect()
 
     # Project operations
 
@@ -192,6 +198,17 @@ class GraphStore:
     async def set_default_runtime_provider(self, provider_id: str) -> None:
         """Persist default runtime provider ID."""
         await self.set_app_setting("runtime.default_provider", provider_id)
+
+    async def get_current_project_id(self) -> Optional[str]:
+        """Get persisted UI current project ID."""
+        value = await self.get_app_setting("ui.current_project_id")
+        if not value:
+            return None
+        return value
+
+    async def set_current_project_id(self, project_id: str) -> None:
+        """Persist UI current project ID."""
+        await self.set_app_setting("ui.current_project_id", project_id)
 
     # Component operations
 
@@ -571,8 +588,8 @@ class GraphStore:
         relationships = await self.get_all_relationships(project_id)
 
         graph_state = {
-            "components": [c.model_dump() for c in components],
-            "relationships": [r.model_dump() for r in relationships],
+            "components": [c.model_dump(mode="json") for c in components],
+            "relationships": [r.model_dump(mode="json") for r in relationships],
         }
 
         snapshot_id = str(uuid.uuid4())

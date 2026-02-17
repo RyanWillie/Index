@@ -16,6 +16,7 @@ from models.requests import (
     ApplyProposalRequest,
     GenerateSpecRequest,
     SetDefaultRuntimeProviderRequest,
+    SetCurrentProjectRequest,
 )
 from models.responses import (
     HealthResponse,
@@ -38,10 +39,13 @@ from models.responses import (
     RuntimeProviderResponse,
     RuntimeSessionResponse,
     RuntimeDefaultProviderResponse,
+    CurrentProjectResponse,
+    MCPStatusResponse,
     ErrorResponse,
 )
 from database.graph_store import graph_store
 from api.websocket import websocket_manager
+from config import settings
 
 router = APIRouter()
 
@@ -289,12 +293,14 @@ async def index_project(
         normalized_path = str(Path(request.path).expanduser().resolve())
         existing_project = await graph_store.find_project_by_path(normalized_path)
         if existing_project and existing_project.status == "indexed":
+            await graph_store.set_current_project_id(existing_project.id)
             return IndexProjectResponse(
                 project=existing_project,
                 message="Project already indexed",
             )
 
         if existing_project and existing_project.status in {"indexing", "analyzing"}:
+            await graph_store.set_current_project_id(existing_project.id)
             return IndexProjectResponse(
                 project=existing_project,
                 message="Project indexing already in progress",
@@ -303,6 +309,7 @@ async def index_project(
         # Create project
         name = request.name or Path(normalized_path).name
         project = await graph_store.create_project(name, normalized_path)
+        await graph_store.set_current_project_id(project.id)
 
         # Start indexing in background
         background_tasks.add_task(
@@ -315,12 +322,52 @@ async def index_project(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/api/projects/current", response_model=CurrentProjectResponse)
+async def get_current_project():
+    """Get current active project used as default MCP project context."""
+    project_id = await graph_store.get_current_project_id()
+    if not project_id:
+        return CurrentProjectResponse(project_id=None, project=None)
+
+    project = await graph_store.get_project(project_id)
+    if not project:
+        # Clear stale pointer.
+        await graph_store.set_current_project_id("")
+        return CurrentProjectResponse(project_id=None, project=None)
+
+    return CurrentProjectResponse(project_id=project.id, project=project)
+
+
+@router.put("/api/projects/current", response_model=CurrentProjectResponse)
+async def set_current_project(request: SetCurrentProjectRequest):
+    """Set current active project used as default MCP project context."""
+    project = await graph_store.get_project(request.project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    await graph_store.set_current_project_id(project.id)
+    return CurrentProjectResponse(project_id=project.id, project=project)
+
+
+@router.get("/api/mcp/status", response_model=MCPStatusResponse)
+async def get_mcp_status():
+    """Return MCP server status for diagnostics and setup validation."""
+    from services.mcp.server import get_mcp_status as _get_mcp_status
+
+    status = _get_mcp_status()
+    return MCPStatusResponse(
+        **status,
+        mcp_endpoint=f"http://{settings.host}:{settings.port}/mcp",
+    )
+
+
 @router.get("/api/projects/{project_id}", response_model=ProjectResponse)
 async def get_project(project_id: str):
     """Get project details."""
     project = await graph_store.get_project(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    await graph_store.set_current_project_id(project.id)
     return ProjectResponse(project=project)
 
 

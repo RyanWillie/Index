@@ -12,6 +12,8 @@ import type {
   ChatStreamStartResponse,
   RuntimeProvidersResponse,
   RuntimeSession,
+  MCPStatus,
+  MCPProbeResult,
 } from '../types'
 
 interface WebSocketCallbacks {
@@ -98,6 +100,65 @@ class ApiClient {
       response,
       'Failed to reset runtime session'
     )
+  }
+
+  async getMcpStatus(): Promise<MCPStatus> {
+    const response = await fetch(`${this.baseUrl}/api/mcp/status`)
+    return await this.parseJsonOrThrow<MCPStatus>(
+      response,
+      'Failed to load MCP status'
+    )
+  }
+
+  async probeMcpEndpoint(): Promise<MCPProbeResult> {
+    const payload = {
+      jsonrpc: '2.0',
+      id: 'mcp-ui-probe',
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: {
+          name: 'index-ui',
+          version: '1.0.0',
+        },
+      },
+    }
+
+    try {
+      const response = await fetch(`${this.baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(payload),
+      })
+
+      let bodyPreview: string | null = null
+      try {
+        const text = await response.text()
+        bodyPreview = text ? text.slice(0, 240) : null
+      } catch {
+        bodyPreview = null
+      }
+
+      return {
+        reachable: true,
+        ok: response.ok,
+        status_code: response.status,
+        body_preview: bodyPreview,
+        error: null,
+      }
+    } catch (error) {
+      return {
+        reachable: false,
+        ok: false,
+        status_code: null,
+        body_preview: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
 
   async indexProject(

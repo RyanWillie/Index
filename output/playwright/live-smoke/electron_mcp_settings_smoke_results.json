@@ -1,0 +1,76 @@
+{
+  "startedAt": "2026-02-17T21:16:34.632Z",
+  "steps": [
+    {
+      "at": "2026-02-17T21:16:34.634Z",
+      "name": "launch",
+      "status": "start",
+      "detail": "Launching Electron"
+    },
+    {
+      "at": "2026-02-17T21:16:34.796Z",
+      "name": "launch",
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:36.486Z",
+      "name": "runtime-selector",
+      "status": "start",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:36.489Z",
+      "name": "runtime-selector",
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:36.489Z",
+      "name": "open-settings",
+      "status": "start",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:36.522Z",
+      "name": "open-settings",
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:36.524Z",
+      "name": "refresh-status",
+      "status": "start",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:37.543Z",
+      "name": "refresh-status",
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:37.552Z",
+      "name": "probe-endpoint",
+      "status": "start",
+      "detail": ""
+    },
+    {
+      "at": "2026-02-17T21:16:39.078Z",
+      "name": "probe-endpoint",
+      "status": "ok",
+      "detail": ""
+    }
+  ],
+  "artifacts": {
+    "initialScreenshot": "/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/electron_mcp_settings_initial.png",
+    "panelScreenshot": "/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/electron_mcp_settings_panel.png",
+    "panelText": "/Users/ryanwilliamson/Development/Projects/Index/output/playwright/live-smoke/electron_mcp_settings_panel_text.txt"
+  },
+  "statusSummary": {
+    "overall": "Running",
+    "endpoint": "http://127.0.0.1:8000/mcp",
+    "probe": "Reachable (200)"
+  },
+  "completedAt": "2026-02-17T21:16:39.650Z"
+}

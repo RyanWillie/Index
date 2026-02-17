@@ -38,10 +38,14 @@ Backend (FastAPI)
 
 ```bash
 cd backend
-uv venv
+./scripts/setup_env.sh
 source .venv/bin/activate
-uv pip install -r requirements.txt
-cp .env.example .env
+```
+
+If you already have a venv and only want validation, run:
+
+```bash
+SKIP_PY_DEPS_INSTALL=1 ./scripts/setup_env.sh
 ```
 
 ### 2) Install at least one runtime CLI

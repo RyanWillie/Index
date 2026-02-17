@@ -64,3 +64,9 @@ class SetDefaultRuntimeProviderRequest(BaseModel):
     """Request to set the default terminal runtime provider."""
 
     provider_id: str
+
+
+class SetCurrentProjectRequest(BaseModel):
+    """Request to set the currently open project for MCP default targeting."""
+
+    project_id: str
