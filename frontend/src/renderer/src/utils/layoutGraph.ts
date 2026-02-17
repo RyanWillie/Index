@@ -3,6 +3,16 @@ import { Node, Edge } from '@xyflow/react'
 
 export type LayoutDirection = 'TB' | 'LR' | 'BT' | 'RL'
 
+type LayoutNodeComponent = {
+  layer?: string
+  subsystem?: string
+}
+
+function getComponentData(node: Node): LayoutNodeComponent | undefined {
+  const data = node.data as { component?: LayoutNodeComponent } | undefined
+  return data?.component
+}
+
 export function getLayoutedElements(
   nodes: Node[],
   edges: Edge[],
@@ -58,7 +68,7 @@ export function getLayeredLayout(
   const unlayeredNodes: Node[] = []
 
   nodes.forEach((node) => {
-    const layer = node.data.component?.layer
+    const layer = getComponentData(node)?.layer
     if (layer) {
       if (!layeredNodes.has(layer)) {
         layeredNodes.set(layer, [])
@@ -79,7 +89,7 @@ export function getLayeredLayout(
   const layoutedNodes: Node[] = []
 
   // Layout each layer
-  sortedLayers.forEach(([layerName, layerNodes]) => {
+  sortedLayers.forEach(([, layerNodes]) => {
     const nodesPerRow = Math.ceil(Math.sqrt(layerNodes.length))
     layerNodes.forEach((node, index) => {
       const row = Math.floor(index / nodesPerRow)
@@ -126,7 +136,7 @@ export function getSubsystemLayout(
   const ungroupedNodes: Node[] = []
 
   nodes.forEach((node) => {
-    const subsystem = node.data.component?.subsystem
+    const subsystem = getComponentData(node)?.subsystem
     if (subsystem) {
       if (!subsystemNodes.has(subsystem)) {
         subsystemNodes.set(subsystem, [])
@@ -143,7 +153,7 @@ export function getSubsystemLayout(
   let layoutedNodes: Node[] = []
 
   // Layout each subsystem in a cluster
-  subsystems.forEach(([subsystemName, subsystemNodeList], subsystemIndex) => {
+  subsystems.forEach(([, subsystemNodeList], subsystemIndex) => {
     const subsystemRow = Math.floor(subsystemIndex / subsystemsPerRow)
     const subsystemCol = subsystemIndex % subsystemsPerRow
 

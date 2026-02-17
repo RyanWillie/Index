@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useProjectStore } from '../stores/projectStore'
 
 export default function SidePanel() {
-  const { systemMetadata, graphData, loadGraph } = useProjectStore()
+  const { systemMetadata, graphData, loadGraph, chatDisabledReason } = useProjectStore()
   const [selectedSubsystem, setSelectedSubsystem] = useState<string | null>(null)
   const [selectedLayer, setSelectedLayer] = useState<string | null>(null)
 
@@ -37,6 +37,7 @@ export default function SidePanel() {
     systemMetadata.layers.length > 0 ||
     systemMetadata.patterns.length > 0
   )
+  const missingApiKey = (chatDisabledReason || '').includes('ANTHROPIC_API_KEY')
 
   return (
     <div className="p-4 space-y-5">
@@ -70,11 +71,17 @@ export default function SidePanel() {
             <div className="w-1 h-1 rounded-full bg-copper mt-1.5 animate-glow-pulse" />
             <div className="text-[11px] text-cream-dim leading-relaxed">
               <div className="font-medium text-copper mb-1">Semantic analysis unavailable</div>
-              <div>
-                Set <code className="font-mono text-[10px] bg-obsidian/60 px-1.5 py-0.5 rounded text-copper-bright">ANTHROPIC_API_KEY</code> in{' '}
-                <code className="font-mono text-[10px] bg-obsidian/60 px-1.5 py-0.5 rounded text-cream-dim">backend/.env</code> for
-                subsystem detection, layers, and patterns.
-              </div>
+              {missingApiKey ? (
+                <div>
+                  Set <code className="font-mono text-[10px] bg-obsidian/60 px-1.5 py-0.5 rounded text-copper-bright">ANTHROPIC_API_KEY</code>{' '}
+                  in <code className="font-mono text-[10px] bg-obsidian/60 px-1.5 py-0.5 rounded text-cream-dim">backend/.env</code>,
+                  then re-index the project to generate subsystem/layer metadata.
+                </div>
+              ) : (
+                <div>
+                  This project does not currently have subsystem/layer metadata. Re-index the project to regenerate semantic tags.
+                </div>
+              )}
             </div>
           </div>
         </div>

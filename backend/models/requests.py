@@ -16,6 +16,22 @@ class ChatMessageRequest(BaseModel):
     project_id: str
     message: str
     history: List[Dict[str, str]] = Field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
+
+
+class ChatStreamStartRequest(BaseModel):
+    """Request to start a streamed chat response."""
+
+    project_id: str
+    message: str
+    history: List[Dict[str, str]] = Field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
+
+
+class UpdateChatMessageMetadataRequest(BaseModel):
+    """Request to patch chat message metadata."""
+
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class CreateProposalRequest(BaseModel):
@@ -42,3 +58,15 @@ class RestoreSnapshotRequest(BaseModel):
     """Request to restore a snapshot."""
 
     snapshot_id: str
+
+
+class SetDefaultRuntimeProviderRequest(BaseModel):
+    """Request to set the default terminal runtime provider."""
+
+    provider_id: str
+
+
+class SetCurrentProjectRequest(BaseModel):
+    """Request to set the currently open project for MCP default targeting."""
+
+    project_id: str

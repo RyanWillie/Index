@@ -1,0 +1,32 @@
+- generic [ref=e3]:
+  - generic [ref=e4]:
+    - generic [ref=e5]:
+      - generic [ref=e7]: A
+      - heading "Architecture" [level=1] [ref=e8]
+    - generic [ref=e10]:
+      - button "Index Project" [ref=e11] [cursor=pointer]
+      - button "Toggle Side Panel" [ref=e13] [cursor=pointer]:
+        - img [ref=e14]
+      - button "Toggle Detail Panel" [ref=e16] [cursor=pointer]:
+        - img [ref=e17]
+  - generic [ref=e19]:
+    - paragraph [ref=e22]: No data available
+    - generic [ref=e23]:
+      - generic [ref=e26]:
+        - generic [ref=e27]: A
+        - heading "No Project Loaded" [level=2] [ref=e28]
+        - paragraph [ref=e29]: Click “Index Project” to map your codebase
+      - generic [ref=e30]:
+        - generic [ref=e31]:
+          - button "Chat" [ref=e32] [cursor=pointer]
+          - button "Activity 0" [ref=e33] [cursor=pointer]:
+            - text: Activity
+            - generic [ref=e34]: "0"
+          - button "Terminal" [ref=e35] [cursor=pointer]
+        - generic [ref=e38]:
+          - generic [ref=e40]: Architecture Chat
+          - generic [ref=e41]: Index a project to start chatting.
+          - generic [ref=e44]: Ask the agent about architecture decisions, tradeoffs, and design changes.
+          - generic [ref=e45]:
+            - textbox "Ask about architecture..." [disabled] [ref=e46]
+            - button "Send" [disabled] [ref=e48]

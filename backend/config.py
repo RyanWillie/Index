@@ -4,15 +4,12 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 from dotenv import load_dotenv
 
-load_dotenv()
+# Always load backend/.env regardless of process working directory.
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
 
 
 class Settings(BaseSettings):
     """Application settings."""
-
-    # API Keys
-    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
-    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
 
     # Database
     database_path: str = os.getenv("DATABASE_PATH", "~/.arch/global.db")
@@ -31,23 +28,36 @@ class Settings(BaseSettings):
             "http://127.0.0.1:*",
         ]
 
-    # Claude API (for chat agent)
-    claude_model: str = "claude-sonnet-4-20250514"
-    max_tokens: int = 4096
-
-    # Index Agent (LangGraph orchestrator) - configurable provider
-    index_agent_provider: str = os.getenv("INDEX_AGENT_PROVIDER", "anthropic")  # "anthropic" or "openai"
-    index_agent_model: str = os.getenv("INDEX_AGENT_MODEL", "claude-sonnet-4-20250514")
-    analysis_max_tokens: int = int(os.getenv("ANALYSIS_MAX_TOKENS", "8192"))
-
-    # Explore Agent (Anthropic SDK direct)
-    explore_model: str = os.getenv("EXPLORE_MODEL", "claude-sonnet-4-20250514")
-    explore_max_tokens: int = int(os.getenv("EXPLORE_MAX_TOKENS", "2048"))
+    # Terminal runtime orchestration
+    runtime_default_provider: str = os.getenv("RUNTIME_DEFAULT_PROVIDER", "")
+    runtime_read_only: bool = os.getenv("RUNTIME_READ_ONLY", "true").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    runtime_session_idle_minutes: int = int(
+        os.getenv("RUNTIME_SESSION_IDLE_MINUTES", "30")
+    )
+    codex_bin: str = os.getenv("CODEX_BIN", "codex")
+    claude_bin: str = os.getenv("CLAUDE_BIN", "claude")
+    runtime_persona_path: str = os.getenv(
+        "RUNTIME_PERSONA_PATH", "backend/prompts/architecture_persona.md"
+    )
 
     @property
     def db_path_resolved(self) -> Path:
         """Get resolved database path."""
         return Path(self.database_path).expanduser()
+
+    @property
+    def runtime_persona_resolved(self) -> Path:
+        """Resolve persona path from repo root when relative."""
+        path = Path(self.runtime_persona_path)
+        if path.is_absolute():
+            return path
+        repo_root = Path(__file__).resolve().parent.parent
+        return (repo_root / path).resolve()
 
     model_config = {
         "env_file": ".env",

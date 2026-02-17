@@ -9,6 +9,7 @@ from models.domain import (
     Proposal,
     Spec,
     Snapshot,
+    ChatHistoryMessage,
     ValidationResult,
     ArchitecturalNode,
     ArchitecturalEdge,
@@ -63,6 +64,28 @@ class ChatMessageResponse(BaseModel):
     usage: Optional[Dict[str, int]] = None
 
 
+class ChatHistoryResponse(BaseModel):
+    """Response containing persisted chat history and availability state."""
+
+    messages: List[ChatHistoryMessage]
+    chat_enabled: bool
+    disabled_reason: Optional[str] = None
+
+
+class ChatStreamStartResponse(BaseModel):
+    """Response after creating a stream request."""
+
+    request_id: str
+    user_message_id: str
+    assistant_message_id: str
+
+
+class ChatMessageMetadataResponse(BaseModel):
+    """Response containing the updated chat message."""
+
+    message: ChatHistoryMessage
+
+
 class ProposalResponse(BaseModel):
     """Response containing proposal details."""
 
@@ -100,6 +123,58 @@ class ArchNodeComponentsResponse(BaseModel):
 
     components: List[Component]
     relationships: List[Relationship]
+
+
+class RuntimeProviderResponse(BaseModel):
+    """Terminal runtime provider status."""
+
+    id: str
+    label: str
+    available: bool
+    binary_path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class RuntimeProvidersResponse(BaseModel):
+    """Runtime providers plus current default selection."""
+
+    providers: List[RuntimeProviderResponse]
+    default_provider: Optional[str] = None
+
+
+class RuntimeSessionResponse(BaseModel):
+    """Runtime session details for a project."""
+
+    project_id: str
+    provider_id: Optional[str] = None
+    has_session: bool
+    cli_session_id: Optional[str] = None
+    last_used_at: Optional[str] = None
+
+
+class RuntimeDefaultProviderResponse(BaseModel):
+    """Response after changing default provider."""
+
+    default_provider: str
+
+
+class CurrentProjectResponse(BaseModel):
+    """Response containing the currently open project for MCP context."""
+
+    project_id: Optional[str] = None
+    project: Optional[Project] = None
+
+
+class MCPStatusResponse(BaseModel):
+    """Response describing whether MCP server is running and reachable."""
+
+    fastmcp_available: bool
+    server_initialized: bool
+    asgi_app_ready: bool
+    session_manager_running: bool = False
+    import_error: Optional[str] = None
+    asgi_error: Optional[str] = None
+    mcp_endpoint: str
 
 
 class ErrorResponse(BaseModel):

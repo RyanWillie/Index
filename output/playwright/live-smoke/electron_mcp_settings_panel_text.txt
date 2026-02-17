@@ -1,0 +1,23 @@
+SETTINGS
+MCP Server Status
+
+Validate that the FastMCP server is initialized and reachable at runtime.
+
+OVERALL
+Running
+FASTMCP IMPORT
+YES
+ASGI APP READY
+YES
+SERVER INITIALIZED
+YES
+SESSION MANAGER RUNNING
+YES
+ENDPOINT
+http://127.0.0.1:8000/mcp
+ENDPOINT PROBE
+Reachable (200)
+event: message
+data: {"jsonrpc":"2.0","id":"mcp-ui-probe","result":{"protocolVersion":"2024-11-05","capabilities":{"experimental":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged"
+Refresh Status
+Probe /mcp
